@@ -164,9 +164,9 @@ jobs:
 
             echo "=== [1/6] Staging and syncing exact commit on VPS ==="
             incoming="/tmp/mangohub-deploy-${DEPLOY_RUN_ID}"
-            test -d "$incoming"
-            (cd "$incoming" && sha256sum -c mangohub.sha256)
-            sudo install -m 0755 "$incoming/mangohub" /home/mango/mangohub/bin/mangohub
+            test -d "$incoming/bin"
+            (cd "$incoming" && sha256sum -c bin/mangohub.sha256)
+            sudo install -m 0755 "$incoming/bin/mangohub" /home/mango/mangohub/bin/mangohub
             rm -rf "$incoming"
             cd /home/mango/mangohub
             git fetch origin main
