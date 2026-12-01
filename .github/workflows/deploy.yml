@@ -7,11 +7,9 @@ on:
     branches: [ "main" ]
   workflow_dispatch:
 
-# Single-VPS deploy: overlapping runs fight over docker stop/rm/tag and can
-# stamp the just-replaced container as the rollback image.
-concurrency:
-  group: deploy-vps
-  cancel-in-progress: false
+# Single-VPS deployment is serialized separately from lint/build jobs.
+permissions:
+  contents: read
 
 jobs:
   agent-check:
@@ -97,6 +95,11 @@ jobs:
     needs: [agent-check, hub-check]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: production-vps
+      cancel-in-progress: false
+    environment: production
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
@@ -124,6 +127,7 @@ jobs:
           port: ${{ secrets.HK_PORT }}
           username: ${{ secrets.HK_USER }}
           key: ${{ secrets.HK_SSH_KEY }}
+          timeout: 2m
           source: "bin/mangohub"
           target: "/home/mango/mangohub/bin"
           strip_components: 1
@@ -131,34 +135,56 @@ jobs:
 
       - name: Deploy to VPS via SSH
         uses: appleboy/ssh-action@v1.2.0
+        env:
+          DEPLOY_SHA: ${{ github.sha }}
         with:
           host: ${{ secrets.HK_HOST }}
           port: ${{ secrets.HK_PORT }}
           username: ${{ secrets.HK_USER }}
           key: ${{ secrets.HK_SSH_KEY }}
           script_stop: true
-          command_timeout: 10m
+          command_timeout: 15m
+          envs: DEPLOY_SHA
           script: |
-            echo "=== [1/5] Syncing code on VPS ==="
+            set -eu
+
+            echo "=== [1/5] Syncing exact commit on VPS ==="
             cd /home/mango/mangohub
             git fetch origin main
             git reset --hard origin/main
+            test "$(git rev-parse HEAD)" = "$DEPLOY_SHA" || {
+              echo "Refusing deploy: VPS HEAD $(git rev-parse HEAD) != requested $DEPLOY_SHA"
+              exit 1
+            }
             chmod +x /home/mango/mangohub/bin/mangohub
 
-            echo "=== [2/5] Building production docker image ==="
-            sudo docker build -t mangohub:latest -f Dockerfile .
+            echo "=== [2/5] Building immutable production image ==="
+            image="mangohub:${DEPLOY_SHA}"
+            sudo docker build --pull -t "$image" -f Dockerfile .
+            candidate_image="$(sudo docker image inspect -f '{{.Id}}' "$image")"
+            echo "Candidate image: $image ($candidate_image)"
 
-            echo "=== [3/5] Rolling update container ==="
-            # Trust exactly the docker gateway so the auth-fail limiter keys
-            # buckets on the real client IP (CF-Connecting-IP / X-Real-IP from
-            # nginx). Without this every external request collapses into one
-            # 172.17.0.1 bucket and a single 401 burst 429s the whole fleet
-            # plus the admin API for 15 minutes. Keep in sync with vault.env.
-            #
-            # A function rather than an inline chain: a comment placed after a
-            # line-continuation backslash silently comments out the rest of the
-            # command, which once removed the container without starting a new
-            # one. Keep annotations above the invocation.
+            echo "=== [3/5] Validating current service and preparing rollback ==="
+            check_ready() {
+              [ "$(sudo docker inspect -f '{{.State.Status}}' komari 2>/dev/null || true)" = "running" ] || return 1
+              response="$(curl --silent --show-error --fail --connect-timeout 2 --max-time 5 \
+                http://127.0.0.1:25774/ping 2>/dev/null || true)"
+              [ "$response" = "pong" ]
+            }
+            wait_ready() {
+              label="$1"
+              seconds="$2"
+              deadline=$(($(date +%s) + seconds))
+              while [ "$(date +%s)" -lt "$deadline" ]; do
+                if check_ready; then
+                  echo "$label is ready"
+                  return 0
+                fi
+                sleep 1
+              done
+              echo "$label did not become ready within ${seconds}s"
+              return 1
+            }
             run_hub() {
               sudo docker run -d \
                 --name komari \
@@ -172,45 +198,60 @@ jobs:
                 -e MANGOHUB_TRUSTED_PROXIES=172.17.0.1/32 \
                 "$1"
             }
-            # Keep the currently running image as a rollback target before the
-            # only runnable copy is removed.
-            if sudo docker inspect komari >/dev/null 2>&1; then
-              sudo docker tag "$(sudo docker inspect -f '{{.Image}}' komari)" mangohub:rollback || true
-            fi
-            sudo docker stop komari || true
-            sudo docker rm komari || true
-            run_hub mangohub:latest
-
-            echo "=== [4/5] Self-health check ==="
-            healthy=false
-            for i in $(seq 1 30); do
-              sleep 1
-              code=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:25774/api/public || true)
-              if [ "$code" = "200" ]; then
-                echo "Container is healthy (HTTP 200) after ${i}s"
-                healthy=true
-                break
+            rollback_ready=false
+            cutover_started=false
+            deployment_succeeded=false
+            old_image=""
+            on_exit() {
+              rc=$?
+              trap - EXIT
+              if [ "$deployment_succeeded" = true ] || [ "$cutover_started" = false ]; then
+                exit "$rc"
               fi
-              echo "Waiting for service to start ($i/30)... HTTP code: $code"
-            done
-
-            if [ "$healthy" != "true" ]; then
-              echo "Health check failed! Showing container logs:"
-              sudo docker logs --tail 50 komari
-              if sudo docker image inspect mangohub:rollback >/dev/null 2>&1; then
-                echo "Rolling back to the previously running image..."
-                sudo docker rm -f komari || true
-                run_hub mangohub:rollback
-                sleep 5
-                echo "Rollback health: $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:25774/api/public || true)"
+              echo "Deployment failed; restoring captured image: $old_image"
+              set +e
+              sudo docker rm -f komari >/dev/null 2>&1 || true
+              run_hub "$old_image" >/dev/null 2>&1
+              if wait_ready "Rollback" 180; then
+                rollback_ready=true
+                echo "Rollback completed and verified"
+              else
+                echo "CRITICAL: rollback did not become ready"
+                sudo docker ps -a --filter name=^/komari$ || true
+                sudo docker logs --tail 100 komari || true
+                rc=1
               fi
+              exit "$rc"
+            }
+            trap on_exit EXIT
+
+            wait_ready "Current service" 30 || {
+              echo "Refusing deploy: current production service is not healthy"
+              sudo docker ps -a --filter name=^/komari$ || true
+              exit 1
+            }
+            old_image="$(sudo docker inspect -f '{{.Image}}' komari)"
+            sudo docker image inspect "$old_image" >/dev/null
+            sudo docker tag "$old_image" "mangohub:rollback-${DEPLOY_SHA}"
+            sudo docker tag "$old_image" mangohub:rollback
+            echo "Rollback image: $old_image"
+
+            cutover_started=true
+            sudo docker stop -t 10 komari
+            sudo docker rm -f komari
+            run_hub "$image" >/dev/null
+
+            echo "=== [4/5] Waiting for candidate readiness ==="
+            if ! wait_ready "Candidate" 180; then
+              echo "Candidate health check failed; recent logs:"
+              sudo docker logs --tail 100 komari || true
               exit 1
             fi
 
-            echo "=== [5/5] Deployment completed successfully! ==="
+            sudo docker tag "$candidate_image" mangohub:latest
+            deployment_succeeded=true
+            echo "Candidate deployment verified: $image ($candidate_image)"
 
+            echo "=== [5/5] Deployment completed successfully ==="
             echo "=== Pruning dangling images ==="
-            # Every deploy builds a fresh mangohub:latest and leaves the old
-            # layers dangling; without pruning the small Azure VPS disk slowly
-            # fills. The rollback tag keeps its image safe from this prune.
             sudo docker image prune -f || true
