@@ -23,7 +23,7 @@ param(
     [switch]$Once,        # 跑一个周期后退出
     [switch]$Enforce,     # 供 guard: 无用户会话则强制 full; 有会话则确保 daemon 活着
     [switch]$DryRun,      # 只评估不改动
-    [double]$HeavyPct = 0,   # 覆盖重载阈值(%), 0=用默认 20 (调优/自测用)
+    [double]$HeavyPct = 0,   # 覆盖重载阈值(%), 0=用默认 40 (调优/自测用)
     [int]$IdleBackSec = 0,   # 覆盖回满空闲秒数, 0=用默认 120
     [int]$HoldPolls = 0      # 覆盖重载确认采样次数, 0=用默认 2
 )
@@ -42,7 +42,7 @@ $KillFile  = "$Dir\governor.off"
 $TaskName  = 'SRBMinerPowerGovernor'
 
 $IdleBackFullSec = 120        # 连续无输入多久回 100%
-$HeavyGpuPct     = 20.0       # 用户侧 GPU 争用阈值(%), 判重载
+$HeavyGpuPct     = 40.0       # 用户侧 GPU 争用阈值(%), 判重载（2026-12-01: 20→40, 躲开 ZCode 常驻 GPU 30% 误判）
 $HeavyHoldPolls  = 2          # 连续确认重载的采样次数(防抖)
 $PollSec         = 10
 $script:heavyRun = 0
@@ -125,13 +125,23 @@ function Get-IdleSec {
 
 function Get-Locked { return ((Get-Process -Name LogonUI -ErrorAction SilentlyContinue) -ne $null) }
 
-# 返回 (用户侧 GPU 争用最大值%, 最忙进程 pid); 排除矿工自身
+# 返回 (用户侧 GPU 争用最大值%, 最忙进程 pid); 排除矿工自身与常驻免打扰进程
+# 2026-12-01: ZCode.exe 的 GPU 进程树常驻 ~30%, 曾被误判成"用户在抢 GPU"而反复暂停矿机
+$IgnoreExe = @('SRBMiner-MULTI.exe','ZCode.exe')
+$script:ignoreWarned = $false
 function Get-ForeignGpu {
-    $minerPids = @{}
+    $ignorePids = @{}
     try {
-        $mm = Get-CimInstance Win32_Process -Filter "name='SRBMiner-MULTI.exe'" -ErrorAction SilentlyContinue
-        foreach ($m in $mm) { if ($m.ProcessId) { $minerPids[[int]$m.ProcessId] = $true } }
-    } catch {}
+        $filter = ($IgnoreExe | ForEach-Object { "name='$_'" }) -join ' or '
+        $mm = Get-CimInstance Win32_Process -Filter $filter -ErrorAction Stop
+        foreach ($m in $mm) { if ($m.ProcessId) { $ignorePids[[int]$m.ProcessId] = $true } }
+    } catch {
+        # 解析失败 -> ignorePids 为空 -> 白名单形同不存在, 事故会静默复现(无痕), 故每进程生命周期告警一次
+        if (-not $script:ignoreWarned) {
+            $script:ignoreWarned = $true
+            Log ("WARN: whitelist resolve failed [{0}]: {1}; foreign GPU counting degraded (whitelist empty)" -f ($IgnoreExe -join '/'), $_.Exception.Message)
+        }
+    }
     try {
         $c = Get-Counter -Counter '\GPU Engine(*)\Utilization Percentage' -SampleInterval 1 -MaxSamples 1 -ErrorAction Stop
         $best = 0.0; $pidBest = 0
@@ -140,7 +150,7 @@ function Get-ForeignGpu {
             if ($v -le 0) { continue }
             if ($s.InstanceName -match 'pid_([0-9]+)') {
                 $p = [int]$Matches[1]
-                if ($minerPids.ContainsKey($p)) { continue }
+                if ($ignorePids.ContainsKey($p)) { continue }
                 if ($v -gt $best) { $best = $v; $pidBest = $p }
             }
         }
