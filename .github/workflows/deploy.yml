@@ -119,7 +119,7 @@ jobs:
             sh -c "apk add --no-cache gcc musl-dev && go build -ldflags '-s -w -linkmode external -extldflags \"-static\" -X github.com/dengyie/mangohub/hub/utils.CurrentVersion=$VERSION -X github.com/dengyie/mangohub/hub/utils.VersionHash=$BUILD_SHA' -trimpath -o /src/bin/mangohub ."
           ls -lh bin/mangohub
           file bin/mangohub
-          sha256sum bin/mangohub | tee bin/mangohub.sha256
+          (cd bin && sha256sum mangohub | tee mangohub.sha256)
 
       - name: Transfer Static Binary to VPS
         uses: appleboy/scp-action@v0.1.7
