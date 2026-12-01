@@ -130,7 +130,7 @@ jobs:
           key: ${{ secrets.HK_SSH_KEY }}
           timeout: 2m
           source: "bin/mangohub,bin/mangohub.sha256"
-          target: "/home/mango/mangohub/bin"
+          target: "/tmp/mangohub-deploy-${{ github.run_id }}"
           strip_components: 1
           overwrite: true
 
@@ -138,6 +138,7 @@ jobs:
         uses: appleboy/ssh-action@v1.2.0
         env:
           DEPLOY_SHA: ${{ github.sha }}
+          DEPLOY_RUN_ID: ${{ github.run_id }}
         with:
           host: ${{ secrets.HK_HOST }}
           port: ${{ secrets.HK_PORT }}
@@ -145,7 +146,7 @@ jobs:
           key: ${{ secrets.HK_SSH_KEY }}
           script_stop: true
           command_timeout: 15m
-          envs: DEPLOY_SHA
+          envs: DEPLOY_SHA,DEPLOY_RUN_ID
           script: |
             set -eu
             exec 9>/tmp/mangohub-deploy.lock
@@ -161,7 +162,12 @@ jobs:
             test -w /home/mango/komari/data/backup || sudo test -w /home/mango/komari/data
             echo "Preflight OK: disk=${available_kb}KiB memory=${available_mem_kb}KiB"
 
-            echo "=== [1/6] Syncing exact commit on VPS ==="
+            echo "=== [1/6] Staging and syncing exact commit on VPS ==="
+            incoming="/tmp/mangohub-deploy-${DEPLOY_RUN_ID}"
+            test -d "$incoming"
+            (cd "$incoming" && sha256sum -c mangohub.sha256)
+            sudo install -m 0755 "$incoming/mangohub" /home/mango/mangohub/bin/mangohub
+            rm -rf "$incoming"
             cd /home/mango/mangohub
             git fetch origin main
             git reset --hard origin/main
@@ -170,8 +176,7 @@ jobs:
               exit 1
             }
             expected_short="$(git rev-parse --short=7 HEAD)"
-            chmod +x /home/mango/mangohub/bin/mangohub
-            (cd /home/mango/mangohub/bin && sha256sum -c mangohub.sha256)
+            test -x /home/mango/mangohub/bin/mangohub
 
             echo "=== [2/6] Building immutable production image ==="
             image="mangohub:${DEPLOY_SHA}"
