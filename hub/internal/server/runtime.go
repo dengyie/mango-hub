@@ -13,6 +13,10 @@ import (
 	"github.com/dengyie/mangohub/hub/database"
 	"github.com/dengyie/mangohub/hub/database/accounts"
 	"github.com/dengyie/mangohub/hub/database/auditlog"
+	"github.com/dengyie/mangohub/hub/database/clients"
+	"github.com/dengyie/mangohub/hub/database/dbcore"
+	"github.com/dengyie/mangohub/hub/database/models"
+	messageevent "github.com/dengyie/mangohub/hub/database/models/messageEvent"
 	d_notification "github.com/dengyie/mangohub/hub/database/notification"
 	"github.com/dengyie/mangohub/hub/database/ssh"
 	"github.com/dengyie/mangohub/hub/database/tasks"
@@ -48,6 +52,13 @@ const (
 
 // StartBackground starts scheduled work after all stores are ready.
 func (a *App) StartBackground() error {
+	// Verify database integrity before serving traffic: silent index damage
+	// twice made deleted clients reappear in /api/nodes (2026-11-27 and
+	// 2026-12-01). The main-DB check is milliseconds on a healthy database;
+	// the metric-store quick_check runs in the background so a large store
+	// cannot delay the listener.
+	runMainDBIntegrityGuard()
+	go runMetricStoreIntegrityGuard()
 	registerScheduledWork()
 	a.addCleanup("scheduler", func(context.Context) error {
 		scheduler.StopAll()
@@ -218,7 +229,89 @@ func registerScheduledWork() {
 	}); err != nil {
 		logger.ErrorArgs("server", "Failed to add SSH ticket expire task:", err)
 	}
+	if err := scheduler.AddFunc("db:integrity", "0 0 4 * * *", func() {
+		runMainDBIntegrityGuard()
+		runMetricStoreIntegrityGuard()
+	}); err != nil {
+		logger.ErrorArgs("server", "Failed to add database integrity task:", err)
+	}
 	earnings.StartPoller()
+}
+
+// runMainDBIntegrityGuard verifies the main database and the clients index
+// consistency, repairing with REINDEX when possible. Unrepaired corruption
+// is logged, audit-logged, and pushed to the configured notification
+// channel: a hub serving with a ghost row is still better than a hub that
+// refuses to start, but the operator must hear about it immediately.
+func runMainDBIntegrityGuard() {
+	report := dbcore.CheckMainDBIntegrity()
+	if !report.OK {
+		alertIntegrityFailure("main database", report.Problems)
+		return
+	}
+	if report.Repaired {
+		auditlog.EventLog("integrity", "Main database integrity repaired via REINDEX at startup check")
+	}
+	if report.FKViolations > 0 {
+		logger.Warnf("server", "[integrity] foreign_key_check reports %d violation(s)", report.FKViolations)
+	}
+
+	indexed, scanned, err := clients.VerifyClientCounts()
+	if err != nil {
+		logger.Errorf("server", "[integrity] clients count cross-check failed to run: %v", err)
+		return
+	}
+	if indexed != scanned {
+		problem := fmt.Sprintf("clients count mismatch: index scan=%d table scan=%d (ghost rows present)", indexed, scanned)
+		logger.Errorf("server", "[integrity] %s", problem)
+		// integrity_check passed but the counts disagree: rebuild indexes and
+		// re-verify once before alerting.
+		if repairErr := dbcore.RepairMainDBIndexes(); repairErr != nil {
+			logger.Errorf("server", "[integrity] REINDEX repair failed: %v", repairErr)
+			alertIntegrityFailure("clients table", []string{problem})
+			return
+		}
+		indexed, scanned, err = clients.VerifyClientCounts()
+		if err == nil && indexed == scanned {
+			logger.Infof("server", "[integrity] clients index consistency restored (count=%d)", scanned)
+			auditlog.EventLog("integrity", "Clients index consistency restored via REINDEX")
+			return
+		}
+		alertIntegrityFailure("clients table", []string{problem})
+		return
+	}
+	logger.Infof("server", "[integrity] main database integrity ok (clients=%d)", scanned)
+}
+
+func runMetricStoreIntegrityGuard() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	problems, err := metricstore.CheckStoreIntegrity(ctx)
+	if err != nil {
+		logger.Errorf("server", "[integrity] metric store quick_check failed to run: %v", err)
+		return
+	}
+	if len(problems) > 0 {
+		alertIntegrityFailure("metric store", problems)
+		return
+	}
+	logger.Infof("server", "[integrity] metric store quick_check ok")
+}
+
+func alertIntegrityFailure(scope string, problems []string) {
+	detail := ""
+	if len(problems) > 0 {
+		detail = problems[0]
+	}
+	message := fmt.Sprintf("Database integrity check failed (%s): %s — manual rebuild may be required (see Beszel-Komari §47 SOP)", scope, detail)
+	logger.Errorf("server", "[integrity] %s", message)
+	auditlog.EventLog("integrity", message)
+	_ = messageSender.SendNotification(models.EventMessage{
+		Event:   messageevent.Alert,
+		Time:    time.Now().UTC(),
+		Message: message,
+		Emoji:   "⚠️",
+	})
 }
 
 const taskResultRetentionDays = 30
