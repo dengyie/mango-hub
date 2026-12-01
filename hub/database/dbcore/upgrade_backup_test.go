@@ -4,10 +4,34 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 )
 
-// TestPruneUpgradeBackupsKeepsNewest 验证 pruneUpgradeBackups 保留最近 keep 份、
+func TestWriteBackupManifest(t *testing.T) {
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "upgrade-test.zip")
+	content := []byte("archive contents")
+	if err := os.WriteFile(archive, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldVersion := versionID
+	versionID = "new-version"
+	t.Cleanup(func() { versionID = oldVersion })
+	if err := writeBackupManifest(archive, "old-version"); err != nil {
+		t.Fatalf("writeBackupManifest: %v", err)
+	}
+	manifest, err := os.ReadFile(archive + ".manifest.json")
+	if err != nil {
+		t.Fatalf("read manifest: %v", err)
+	}
+	if !strings.Contains(string(manifest), `"version": "new-version"`) ||
+		!strings.Contains(string(manifest), `"previous_version": "old-version"`) ||
+		!strings.Contains(string(manifest), `"bytes": 16`) {
+		t.Fatalf("manifest missing expected fields: %s", manifest)
+	}
+}
+
 // 删除更旧的 upgrade-*.zip（文件名 UTC 时间戳，字典序即时间序）。
 func TestPruneUpgradeBackupsKeepsNewest(t *testing.T) {
 	dir := t.TempDir()

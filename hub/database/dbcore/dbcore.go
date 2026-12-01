@@ -2,6 +2,9 @@ package dbcore
 
 import (
 	"archive/zip"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -20,81 +23,91 @@ import (
 	"gorm.io/gorm"
 )
 
-// zipDirectoryExcluding 将 srcDir 打包为 dstZip，exclude 是绝对路径集合需要排除
+// zipDirectoryExcluding 将 srcDir 打包为 dstZip，exclude 是绝对路径集合需要排除。
+// 归档先写入同目录临时文件，完整关闭 zip/file 后再原子 rename，避免留下
+// 一个看似可用但实际截断的升级/恢复归档。
 func zipDirectoryExcluding(srcDir, dstZip string, exclude map[string]struct{}) error {
-	// 规范化排除路径为绝对路径
 	normExclude := make(map[string]struct{}, len(exclude))
 	for p := range exclude {
-		abs, _ := filepath.Abs(p)
-		normExclude[abs] = struct{}{}
-	}
-
-	out, err := os.Create(dstZip)
-	if err != nil {
-		return err
-	}
-	defer out.Close()
-
-	zw := zip.NewWriter(out)
-	defer zw.Close()
-
-	absSrc, _ := filepath.Abs(srcDir)
-	walkErr := filepath.Walk(absSrc, func(path string, info os.FileInfo, err error) error {
+		abs, err := filepath.Abs(p)
 		if err != nil {
 			return err
 		}
-		// 排除 backup.zip 本身
+		normExclude[abs] = struct{}{}
+	}
+
+	tmp, err := os.CreateTemp(filepath.Dir(dstZip), ".backup-*.zip.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	removeTmp := true
+	defer func() {
+		_ = tmp.Close()
+		if removeTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	zw := zip.NewWriter(tmp)
+	absSrc, err := filepath.Abs(srcDir)
+	if err != nil {
+		_ = zw.Close()
+		return err
+	}
+	walkErr := filepath.Walk(absSrc, func(path string, info os.FileInfo, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
 		if _, ok := normExclude[path]; ok {
 			if info.IsDir() {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		// 计算 zip 内相对路径
 		rel, err := filepath.Rel(absSrc, path)
 		if err != nil {
 			return err
 		}
-		// 根目录跳过
 		if rel == "." {
 			return nil
 		}
-		// 替换为正斜杠
 		zipName := filepath.ToSlash(rel)
-
 		if info.IsDir() {
 			_, err := zw.Create(zipName + "/")
 			return err
 		}
-		// 若为符号链接，检查指向的目标是否为目录
-		if info.Mode()&os.ModeSymlink != 0 {
-			statInfo, statErr := os.Stat(path)
-			if statErr == nil && statInfo.IsDir() {
-				return nil
-			}
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return fmt.Errorf("refusing to archive non-regular file %s", path)
 		}
-
-		// 普通文件
 		fh, err := os.Open(path)
 		if err != nil {
 			return err
 		}
 		w, err := zw.Create(zipName)
+		if err == nil {
+			_, err = io.Copy(w, fh)
+		}
+		closeErr := fh.Close()
 		if err != nil {
-			fh.Close()
 			return err
 		}
-		if _, err := io.Copy(w, fh); err != nil {
-			fh.Close()
-			return err
-		}
-		fh.Close()
-		return nil
+		return closeErr
 	})
+	if err := zw.Close(); err != nil && walkErr == nil {
+		walkErr = err
+	}
+	if err := tmp.Close(); err != nil && walkErr == nil {
+		walkErr = err
+	}
 	if walkErr != nil {
 		return walkErr
 	}
-	return zw.Close()
+	if err := os.Rename(tmpPath, dstZip); err != nil {
+		return err
+	}
+	removeTmp = false
+	return nil
 }
 
 // removeAllInDirExcept 删除 dir 下除 exclude 指定绝对路径外的所有文件和文件夹
@@ -251,67 +264,106 @@ func resolveDatabaseFileWithPaths(dbFile, mangoPath, komariPath string) string {
 //   - 配置中版本与当前不同：版本升级，备份。
 //   - 配置中版本与当前一致：无需备份。
 //
-// 备份失败不阻止启动，但打印明确错误；备份成功（或无需备份）后写入/更新版本。
-func backupOnVersionUpgrade() {
+// 备份失败会阻止本次启动，避免在没有可回滚快照时执行 schema/数据迁移。
+func backupOnVersionUpgrade() error {
 	if versionID == "" {
-		return
+		return nil
 	}
 
 	prevVersion, readErr := config.GetAs[string](SystemVersionKey)
 	prevVersion = strings.TrimSpace(prevVersion)
 	versionRecorded := readErr == nil && prevVersion != ""
 
-	// 版本未变化，无需备份。
 	if versionRecorded && prevVersion == versionID {
-		return
+		return nil
 	}
 
-	// 全新安装：配置中无版本且启动前无数据库文件，直接写版本不备份。
 	if !versionRecorded && !dbFileExistedAtStartup {
-		writeVersionMarker()
-		return
+		return writeVersionMarker()
 	}
 
-	// 需要备份（升级或从旧稳定版首次带版本标记启动）。
-	// 先做一次 WAL checkpoint，确保 komari.db 主文件包含最新数据，
-	// 避免备份出的库缺少仍留在 -wal 中的写入。
 	if instance != nil {
-		instance.Exec("PRAGMA wal_checkpoint(TRUNCATE);")
+		if err := instance.Exec("PRAGMA wal_checkpoint(TRUNCATE)").Error; err != nil {
+			return fmt.Errorf("checkpoint SQLite WAL before backup: %w", err)
+		}
 	}
 
 	backupDir := filepath.Join(".", "data", "backup")
 	if err := os.MkdirAll(backupDir, 0755); err != nil {
-		logger.Errorf("dbcore", "[upgrade-backup] failed to create backup dir: %v", err)
-		return
+		return fmt.Errorf("create backup dir: %w", err)
 	}
 	tsName := time.Now().UTC().Format("20060102-150405.000")
 	bakPath := filepath.Join(backupDir, fmt.Sprintf("upgrade-%s.zip", tsName))
-	// 打包 ./data（排除 backup 归档目录本身、主题目录 theme/theme-releases 与 theme-backup：
-	// 主题历史与热更产物独立存在不受升级影响，重复打包会导致每个 zip 膨胀数百兆并触发链接读取错误）。
 	backupZipPath := filepath.Join(".", "data", "backup.zip")
 	themeBackupDir := filepath.Join(".", "data", "theme-backup")
 	themeDir := filepath.Join(".", "data", "theme")
 	themeReleasesDir := filepath.Join(".", "data", "theme-releases")
 	if zipErr := zipDirectoryExcluding("./data", bakPath, map[string]struct{}{
-		backupZipPath:    {},
-		backupDir:        {},
-		themeBackupDir:   {},
-		themeDir:         {},
-		themeReleasesDir: {},
+		backupZipPath: {}, backupDir: {}, themeBackupDir: {}, themeDir: {}, themeReleasesDir: {},
 	}); zipErr != nil {
-		logger.Errorf("dbcore", "[upgrade-backup] failed to backup ./data before upgrade (from %q to %q): %v", prevVersion, versionID, zipErr)
-		return
+		return fmt.Errorf("backup ./data before upgrade (from %q to %q): %w", prevVersion, versionID, zipErr)
 	}
-	logger.Infof("dbcore", "[upgrade-backup] ./data backed up to %s before upgrade (from %q to %q)", bakPath, prevVersion, versionID)
+	if err := writeBackupManifest(bakPath, prevVersion); err != nil {
+		return fmt.Errorf("write backup manifest for %s: %w", bakPath, err)
+	}
+	logger.Infof("dbcore", "[upgrade-backup] ./data backed up to %s with manifest before upgrade (from %q to %q)", bakPath, prevVersion, versionID)
 
-	// 保留策略：升级备份只保留最近 N 份，超出部分按文件名（UTC 时间戳）清理。
-	// 背景：versionID 含构建哈希，每次重新构建部署都会触发一次备份，若不清理
-	// 会无限累积（曾出现一天 6 份、每份 ~290MB 的情况，直接撑爆磁盘）。
 	if err := pruneUpgradeBackups(backupDir, maxUpgradeBackups); err != nil {
 		logger.Errorf("dbcore", "[upgrade-backup] failed to prune old backups: %v", err)
 	}
+	if err := writeVersionMarker(); err != nil {
+		return fmt.Errorf("persist version marker: %w", err)
+	}
+	return nil
+}
 
-	writeVersionMarker()
+type backupManifest struct {
+	Version   string `json:"version"`
+	Previous  string `json:"previous_version,omitempty"`
+	CreatedAt string `json:"created_at"`
+	Archive   string `json:"archive"`
+	Bytes     int64  `json:"bytes"`
+	SHA256    string `json:"sha256"`
+}
+
+func writeBackupManifest(archivePath string, previousVersion string) error {
+	file, err := os.Open(archivePath)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	hash := sha256.New()
+	bytes, err := io.Copy(hash, file)
+	if err != nil {
+		return err
+	}
+	manifest := backupManifest{
+		Version: versionID, Previous: previousVersion, CreatedAt: time.Now().UTC().Format(time.RFC3339Nano),
+		Archive: filepath.Base(archivePath), Bytes: bytes, SHA256: hex.EncodeToString(hash.Sum(nil)),
+	}
+	data, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		return err
+	}
+	manifestPath := archivePath + ".manifest.json"
+	tmp, err := os.CreateTemp(filepath.Dir(manifestPath), ".backup-manifest-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if err := tmp.Chmod(0600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, manifestPath)
 }
 
 // maxUpgradeBackups 是 data/backup 下 upgrade-*.zip 保留的最大份数。
@@ -347,17 +399,21 @@ func pruneBackupZips(backupDir, pattern string, keep int) error {
 		if rmErr := os.Remove(old); rmErr != nil {
 			logger.Errorf("dbcore", "[backup-prune] failed to remove old backup %s: %v", old, rmErr)
 		} else {
+			_ = os.Remove(old + ".manifest.json")
 			logger.Infof("dbcore", "[backup-prune] pruned old backup %s", old)
 		}
 	}
+
 	return nil
 }
 
 // writeVersionMarker 将当前 versionID 写入配置库。
-func writeVersionMarker() {
+func writeVersionMarker() error {
 	if err := config.Set(SystemVersionKey, versionID); err != nil {
 		logger.Errorf("dbcore", "[upgrade-backup] failed to persist version marker: %v", err)
+		return err
 	}
+	return nil
 }
 
 func buildSQLiteDSN(databaseFile string) string {
@@ -465,9 +521,9 @@ func doInitialize() error {
 
 			// 5. 删除数据文件，但保留归档目录和待恢复的 backup.zip。
 			if delErr := removeAllInDirExcept("./data", map[string]struct{}{backupZipPath: {}, backupDir: {}}); delErr != nil {
-				// 清理失败不中止：目录里残留的旧文件会被解压覆盖，最坏情况
-				// 是新旧文件混合，仍好过永远不执行恢复。
-				logger.Errorf("dbcore", "[restore] failed to cleanup data dir: %v", delErr)
+				// 清理不完整时禁止继续解压，避免产生新旧文件混合状态。
+				logger.Errorf("dbcore", "[restore] failed to cleanup data dir, aborting restore (backup.zip kept): %v", delErr)
+				return
 			}
 
 			// 6. 解压 ./data/backup.zip 到 ./data。
@@ -547,7 +603,10 @@ func doInitialize() error {
 
 	// 配置库就绪后、执行后续 AutoMigrate 之前：
 	// 基于配置中的版本标记检测升级并自动备份 ./data，便于回滚。
-	backupOnVersionUpgrade()
+	// 没有完整快照时 fail-closed，不能继续执行 schema/data migration。
+	if err := backupOnVersionUpgrade(); err != nil {
+		return fmt.Errorf("refusing startup without a verified upgrade backup: %w", err)
+	}
 
 	// 自动迁移模型
 	//

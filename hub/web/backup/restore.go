@@ -82,29 +82,14 @@ func (l *RestoreLock) SaveUploadedBackup(file io.Reader, filename string) error 
 	}
 
 	finalPath := filepath.Join(".", "data", "backup.zip")
-	if err := os.Remove(finalPath); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("remove previous backup: %w", err)
-	}
-	if err := os.Rename(tempPath, finalPath); err == nil {
-		return nil
-	}
-	in, err := os.Open(tempPath)
-	if err != nil {
-		return fmt.Errorf("prepare backup file: %w", err)
-	}
-	defer in.Close()
-	out, err := os.Create(finalPath)
-	if err != nil {
-		return fmt.Errorf("create backup file: %w", err)
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		out.Close()
-		return fmt.Errorf("write backup file: %w", err)
-	}
-	if err := out.Close(); err != nil {
-		return fmt.Errorf("close backup file: %w", err)
+	// Rename over the existing target is atomic on the same filesystem. Do not
+	// remove/copy the live archive first: a crash between those operations
+	// would leave startup with no valid restore source.
+	if err := os.Rename(tempPath, finalPath); err != nil {
+		return fmt.Errorf("activate backup file atomically: %w", err)
 	}
 	return nil
+
 }
 
 // ValidateArchive checks the backup marker and bounds archive expansion before
@@ -126,11 +111,20 @@ func ValidateArchive(path string) error {
 		if entry.Name == "mangohub-backup-markup" || entry.Name == "komari-backup-markup" {
 			hasMarkup = true
 		}
+		cleanName := filepath.Clean(entry.Name)
+		if cleanName == "." || filepath.IsAbs(entry.Name) || strings.HasPrefix(cleanName, ".."+string(os.PathSeparator)) || cleanName == ".." {
+			return fmt.Errorf("invalid backup path: %s", entry.Name)
+		}
+		mode := entry.FileInfo().Mode()
+		if mode&os.ModeSymlink != 0 || mode&os.ModeIrregular != 0 || mode&os.ModeNamedPipe != 0 || mode&os.ModeDevice != 0 || mode&os.ModeSocket != 0 || (!entry.FileInfo().IsDir() && !mode.IsRegular()) {
+			return fmt.Errorf("backup archive contains unsupported file type: %s", entry.Name)
+		}
 		if entry.UncompressedSize64 > uint64(MaxArchiveSize) || expandedSize > uint64(MaxArchiveSize)-entry.UncompressedSize64 {
 			return fmt.Errorf("backup archive expands beyond the %d byte limit", MaxArchiveSize)
 		}
 		expandedSize += entry.UncompressedSize64
 	}
+
 	if !hasMarkup {
 		return fmt.Errorf("invalid backup file: missing backup markup file")
 	}

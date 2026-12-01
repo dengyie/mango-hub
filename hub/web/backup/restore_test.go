@@ -44,6 +44,16 @@ func TestValidateArchiveAcceptsLegacyRootLayout(t *testing.T) {
 	}
 }
 
+func TestValidateArchiveRejectsTraversal(t *testing.T) {
+	archive := writeTestArchive(t, map[string]string{
+		"../outside.txt":       "escape",
+		"komari-backup-markup": "backup marker",
+	})
+	if err := ValidateArchive(archive); err == nil {
+		t.Fatal("ValidateArchive accepted path traversal")
+	}
+}
+
 func TestValidateArchiveRequiresMarkup(t *testing.T) {
 	archive := writeTestArchive(t, map[string]string{"komari.db": "database"})
 	if err := ValidateArchive(archive); err == nil {
