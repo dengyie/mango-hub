@@ -339,7 +339,7 @@ file_name="mangohub-agent-${os_name}-${arch}"
 legacy_file_name="komari-agent-${os_name}-${arch}"
 
 resolve_snapshot_version() {
-    snapshot_api_url="https://api.github.com/repos/dengyie/mangohub/releases?per_page=100"
+    snapshot_api_url="https://api.github.com/repos/dengyie/mango-hub/releases?per_page=100"
     if [ -n "$github_proxy" ]; then
         snapshot_api_urls="${github_proxy}/${snapshot_api_url} ${snapshot_api_url}"
     else
@@ -398,7 +398,7 @@ else
     download_path="download/${version_to_install}"
 fi
 
-base_release_url="https://github.com/dengyie/mangohub/releases/${download_path}"
+base_release_url="https://github.com/dengyie/mango-hub/releases/${download_path}"
 if [ -n "$github_proxy" ]; then
     base_release_url="${github_proxy}/${base_release_url}"
 fi

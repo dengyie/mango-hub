@@ -4,7 +4,7 @@
   "description": "Mango Hub server monitoring dashboard with node cards and resource curves.",
   "version": "0.1.23",
   "author": "Mango Hub Contributors",
-  "url": "https://github.com/dengyie/mangohub",
+  "url": "https://github.com/dengyie/mango-hub",
   "preview": "preview.png",
   "configuration": {
     "name": "Theme Settings",

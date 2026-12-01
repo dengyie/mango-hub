@@ -56,8 +56,8 @@ BACKUP_DIR="$INSTALL_DIR/backup"
 DATA_BACKUP_DIR="$DATA_DIR/data/backup"
 DEFAULT_PORT="25774"
 LISTEN_PORT=""
-STANDARD_REPO="dengyie/mangohub"
-LITE_REPO="dengyie/mangohub"
+STANDARD_REPO="dengyie/mango-hub"
+LITE_REPO="dengyie/mango-hub"
 REPO="$STANDARD_REPO"
 # 发行版本: standard（标准版）或 lite（Lite 轻量版）
 EDITION="standard"
@@ -128,8 +128,8 @@ msg() {
             zh_text='卸载完成'
             ;;
         sponsor_info)
-            en_text='Mangohub: Cloud & Edge Infrastructure Observability Platform.\nRepository: https://github.com/dengyie/mangohub'
-            zh_text='Mangohub：云网一体化与边缘算力全栈基础设施监控平台。\n官方仓库：https://github.com/dengyie/mangohub'
+            en_text='Mangohub: Cloud & Edge Infrastructure Observability Platform.\nRepository: https://github.com/dengyie/mango-hub'
+            zh_text='Mangohub：云网一体化与边缘算力全栈基础设施监控平台。\n官方仓库：https://github.com/dengyie/mango-hub'
             ;;
         language_prompt)
             en_text='Select language / 请选择语言:'
@@ -939,7 +939,7 @@ get_download_url() {
     if [ "$CHANNEL" = "snapshot" ]; then
         # 获取最新的 snapshot 预发布版本
         log_info "$(msg fetch_snapshot)" >&2
-        local latest_snapshot=$(curl -s "https://api.github.com/repos/${REPO}/releases" | grep '"tag_name"' | grep 'Snapshot-' | head -1 | sed -e 's/.*"tag_name": *"//' -e 's/".*//')
+        local latest_snapshot=$(curl -fsSL "https://api.github.com/repos/${REPO}/releases" | grep '"tag_name"' | grep 'Snapshot-' | head -1 | sed -e 's/.*"tag_name": *"//' -e 's/".*//')
 
         if [ -z "$latest_snapshot" ]; then
             log_error "$(msg snapshot_not_found)" >&2

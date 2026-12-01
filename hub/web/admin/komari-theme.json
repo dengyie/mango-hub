@@ -4,7 +4,7 @@
   "description": "Mangohub default theme",
   "version": "1.0.0",
   "author": "Mangohub Contributors",
-  "url": "https://github.com/dengyie/mangohub",
+  "url": "https://github.com/dengyie/mango-hub",
   "preview": "dist/assets/edit_117847723_p0.webp",
   "configuration": {
     "type": "managed",

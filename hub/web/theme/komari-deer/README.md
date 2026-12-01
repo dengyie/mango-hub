@@ -89,4 +89,4 @@ with `komari-theme.json` and the theme assets expected by Komari.
 ## Acknowledgements
 
 - [tonyliuzj/komari-next](https://github.com/tonyliuzj/komari-next), frontend interactive prototype
-- [Mangohub](https://github.com/dengyie/mangohub) infrastructure repository
+- [Mangohub](https://github.com/dengyie/mango-hub) infrastructure repository

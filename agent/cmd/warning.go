@@ -16,7 +16,7 @@ const (
 	warningTitle        = "[Mangohub] Remote control is enabled on this device"
 	warningAdvice       = "If you did not set this up, your device may have been accessed without authorization."
 	warningCompromise   = "Stop Mangohub Agent immediately and check your device for signs of compromise."
-	warningUninstallURL = "https://github.com/dengyie/mangohub"
+	warningUninstallURL = "https://github.com/dengyie/mango-hub"
 )
 
 type securityWarning struct {

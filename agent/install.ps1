@@ -208,7 +208,7 @@ Uninstall-Previous
 function Get-LatestSnapshotVersion {
     param([Parameter(Mandatory = $true)][string]$AssetName)
 
-    $ApiUrl = "https://api.github.com/repos/dengyie/mangohub/releases?per_page=100"
+    $ApiUrl = "https://api.github.com/repos/dengyie/mango-hub/releases?per_page=100"
     $ApiUrls = @($ApiUrl)
     if ($GitHubProxy -ne "") {
         $ApiUrls = @("$GitHubProxy/$ApiUrl", $ApiUrl)
@@ -269,7 +269,7 @@ else {
     # 我们的发布全部是 Pre-release（Snapshot-*），releases/latest API 只返回非 pre-release，
     # 对纯 pre-release 仓库会返回空（404/无 tag）→ 必须用列表 API 取最新的非 draft release。
     # 与 agent 内建 self-update (update.go snapshotTrack: releases?per_page=100) 逻辑一致。
-    $ApiUrl = "https://api.github.com/repos/dengyie/mangohub/releases?per_page=100"
+    $ApiUrl = "https://api.github.com/repos/dengyie/mango-hub/releases?per_page=100"
     try {
         Log-Step "Fetching latest release version from GitHub API..."
         $releases = Invoke-RestMethod -Uri $ApiUrl -UseBasicParsing
@@ -295,7 +295,7 @@ $downloaded = $false
 New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
 
 foreach ($candidate in $CandidateNames) {
-    $DownloadUrl = if ($GitHubProxy) { "$GitHubProxy/https://github.com/dengyie/mangohub/releases/download/$versionToInstall/$candidate" } else { "https://github.com/dengyie/mangohub/releases/download/$versionToInstall/$candidate" }
+    $DownloadUrl = if ($GitHubProxy) { "$GitHubProxy/https://github.com/dengyie/mango-hub/releases/download/$versionToInstall/$candidate" } else { "https://github.com/dengyie/mango-hub/releases/download/$versionToInstall/$candidate" }
     Log-Info "Trying download URL: $DownloadUrl"
     try {
         Invoke-WebRequest -Uri $DownloadUrl -OutFile $AgentPath -UseBasicParsing
