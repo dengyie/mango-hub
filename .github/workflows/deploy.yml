@@ -198,32 +198,24 @@ jobs:
                 -e MANGOHUB_TRUSTED_PROXIES=172.17.0.1/32 \
                 "$1"
             }
-            rollback_ready=false
-            cutover_started=false
-            deployment_succeeded=false
             old_image=""
-            on_exit() {
-              rc=$?
-              trap - EXIT
-              if [ "$deployment_succeeded" = true ] || [ "$cutover_started" = false ]; then
-                exit "$rc"
-              fi
-              echo "Deployment failed; restoring captured image: $old_image"
-              set +e
+            restore_old() {
+              echo "Restoring captured image: $old_image"
               sudo docker rm -f komari >/dev/null 2>&1 || true
-              run_hub "$old_image" >/dev/null 2>&1
-              if wait_ready "Rollback" 180; then
-                rollback_ready=true
-                echo "Rollback completed and verified"
-              else
-                echo "CRITICAL: rollback did not become ready"
+              if ! run_hub "$old_image" >/dev/null; then
+                echo "CRITICAL: docker run failed for rollback image"
                 sudo docker ps -a --filter name=^/komari$ || true
-                sudo docker logs --tail 100 komari || true
-                rc=1
+                return 1
               fi
-              exit "$rc"
+              if wait_ready "Rollback" 180; then
+                echo "Rollback completed and verified"
+                return 0
+              fi
+              echo "CRITICAL: rollback did not become ready"
+              sudo docker ps -a --filter name=^/komari$ || true
+              sudo docker logs --tail 100 komari || true
+              return 1
             }
-            trap on_exit EXIT
 
             wait_ready "Current service" 30 || {
               echo "Refusing deploy: current production service is not healthy"
@@ -237,19 +229,35 @@ jobs:
             echo "Rollback image: $old_image"
 
             cutover_started=true
-            sudo docker stop -t 10 komari
-            sudo docker rm -f komari
-            run_hub "$image" >/dev/null
+            if ! sudo docker stop -t 10 komari; then
+              echo "Candidate cutover failed: old container did not stop cleanly"
+              restore_old
+              exit 1
+            fi
+            if ! sudo docker rm -f komari; then
+              echo "Candidate cutover failed: old container was not removed"
+              restore_old
+              exit 1
+            fi
+            if ! run_hub "$image" >/dev/null; then
+              echo "Candidate docker run failed; attempting rollback"
+              restore_old
+              exit 1
+            fi
 
             echo "=== [4/5] Waiting for candidate readiness ==="
             if ! wait_ready "Candidate" 180; then
               echo "Candidate health check failed; recent logs:"
               sudo docker logs --tail 100 komari || true
+              restore_old
               exit 1
             fi
 
-            sudo docker tag "$candidate_image" mangohub:latest
-            deployment_succeeded=true
+            if ! sudo docker tag "$candidate_image" mangohub:latest; then
+              echo "Candidate alias update failed; attempting rollback"
+              restore_old
+              exit 1
+            fi
             echo "Candidate deployment verified: $image ($candidate_image)"
 
             echo "=== [5/5] Deployment completed successfully ==="
