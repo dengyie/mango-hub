@@ -165,24 +165,25 @@ jobs:
             echo "Candidate image: $image ($candidate_image)"
 
             echo "=== [3/5] Validating current service and preparing rollback ==="
-            check_ready() {
-              [ "$(sudo docker inspect -f '{{.State.Status}}' komari 2>/dev/null || true)" = "running" ] || return 1
-              response="$(curl --silent --show-error --fail --connect-timeout 2 --max-time 5 \
-                http://127.0.0.1:25774/ping 2>/dev/null || true)"
-              [ "$response" = "pong" ]
-            }
             wait_ready() {
               label="$1"
-              seconds="$2"
-              deadline=$(($(date +%s) + seconds))
-              while [ "$(date +%s)" -lt "$deadline" ]; do
-                if check_ready; then
-                  echo "$label is ready"
+              attempts="$2"
+              i=1
+              while [ "$i" -le "$attempts" ]; do
+                state="$(sudo docker inspect -f '{{.State.Status}}' komari 2>/dev/null || true)"
+                response="$(curl --silent --show-error --fail --connect-timeout 2 --max-time 5 \
+                  http://127.0.0.1:25774/ping 2>/dev/null || true)"
+                if [ "$state" = "running" ] && [ "$response" = "pong" ]; then
+                  echo "$label is ready after ${i}s"
                   return 0
                 fi
+                if [ $((i % 10)) -eq 0 ]; then
+                  echo "$label waiting (${i}/${attempts}): state=${state:-unknown} response=${response:-empty}"
+                fi
+                i=$((i + 1))
                 sleep 1
               done
-              echo "$label did not become ready within ${seconds}s"
+              echo "$label did not become ready within ${attempts}s"
               return 1
             }
             run_hub() {
