@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const readOutput = (path) => readFileSync(new URL(`../../dist/${path}`, import.meta.url), "utf8");
-const staleBranding = /Mango VPS|dengyie\/mango-hub|Komari Monitor|A simple server monitor tool|Komari hub/i;
+const staleBranding = /Mango VPS|dengyie\/mangohub|Komari Monitor|A simple server monitor tool|Komari hub/i;
 
 test("static export serves Mango Hub branding on every public entry page", () => {
   for (const path of ["index.html", "_not-found.html", "404.html"]) {

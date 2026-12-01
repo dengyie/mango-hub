@@ -24,8 +24,8 @@ test("public theme keeps Mango Hub branding through loading and hydration", () =
   assert.doesNotMatch(staticShell, /Mango VPS/);
   assert.match(layout, /title: "Mango Hub"/);
   assert.doesNotMatch(dashboard, /document\.title\s*=\s*publicInfo\.sitename/);
-  assert.match(footer, /https:\/\/github\.com\/dengyie\/mangohub/);
-  assert.doesNotMatch(footer, /dengyie\/mango-hub/);
+  assert.match(footer, /https:\/\/github\.com\/dengyie\/mango-hub/);
+  assert.doesNotMatch(footer, /dengyie\/mangohub/);
   assert.match(layout, /title: "Mango Hub"/);
   assert.match(layout, /description: "Mango Hub server monitoring dashboard\."/);
   assert.equal(manifest.name, "Mango Hub");
@@ -35,7 +35,7 @@ test("public theme keeps Mango Hub branding through loading and hydration", () =
   assert.match(embeddedIndex, /Mango Hub/);
   assert.doesNotMatch(
     embeddedIndex,
-    /Mango VPS|dengyie\/mango-hub|Komari Monitor|A simple server monitor tool|Komari hub/i,
+    /Mango VPS|Komari Monitor|A simple server monitor tool|Komari hub/i,
   );
   assert.equal(embeddedManifest.description, "Mango Hub server monitoring dashboard.");
 });
