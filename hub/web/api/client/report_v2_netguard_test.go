@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dengyie/mangohub/hub/cmd/flags"
 	"github.com/dengyie/mangohub/hub/database/clients"
 	"github.com/dengyie/mangohub/hub/database/dbcore"
 	"github.com/dengyie/mangohub/hub/database/models"
@@ -12,6 +13,8 @@ import (
 )
 
 func TestHandleV2RPCNetGuardResult(t *testing.T) {
+	flags.DatabaseType = "sqlite"
+	flags.DatabaseFile = "file:v2_netguard_result?mode=memory&cache=shared"
 	uuid := "v2-netguard-result-node"
 	db := dbcore.GetDBInstance()
 	db.Where("client = ?", uuid).Delete(&models.TrafficGuardEvent{})

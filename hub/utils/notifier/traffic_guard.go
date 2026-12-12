@@ -389,7 +389,7 @@ func SyncPolicyToAgent(uuid string) {
 		return
 	}
 	c, err := getClientFn(uuid)
-	if err != nil {
+	if err != nil || !c.NetGuardAvailable {
 		return
 	}
 	saved, err := getPolicyFn(uuid)
