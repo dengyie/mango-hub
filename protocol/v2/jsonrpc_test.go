@@ -19,6 +19,8 @@ func TestMethodConstantsUniqueAndComplete(t *testing.T) {
 		MethodAgentTerminal, MethodAgentPull, MethodAgentFile,
 		MethodAgentFileResult, MethodAgentSSHAuthorize, MethodAgentSSHRevoke,
 		MethodAgentSSHTicketResult,
+		MethodAgentNetGuardControl, MethodAgentNetGuardSync,
+		MethodAgentNetGuardResult,
 	}
 	seen := make(map[string]struct{}, len(methods))
 	for _, m := range methods {
@@ -155,6 +157,96 @@ func TestReportStructWireFields(t *testing.T) {
 			t.Fatalf("Report missing wire field %q; got %v", key, m)
 		}
 	}
+
+	rawNoOpt := mustJSON(t, Report{
+		UUID: "u", CPU: CPUReport{Usage: 1}, Ram: RamReport{Total: 1},
+		Swap: RamReport{}, Load: LoadReport{}, Disk: DiskReport{},
+		Network: NetworkReport{},
+	})
+	mNoOpt := goldenKeys(t, rawNoOpt, "report struct without optional")
+	for _, omittedKey := range []string{"gpu", "mining", "governor", "net_guard", "disk_io"} {
+		if _, exists := mNoOpt[omittedKey]; exists {
+			t.Fatalf("Report should omit nil/empty field %q", omittedKey)
+		}
+	}
+}
+
+func TestNetGuardParamShapes(t *testing.T) {
+	now := time.Unix(1700000000, 0).UTC()
+	autoRel := now.Add(time.Hour)
+	rep := Report{
+		UUID: "node-1",
+		NetGuard: &NetGuardReport{
+			Available:      true,
+			Backend:        "nft",
+			Isolated:       true,
+			Mode:           "quarantine",
+			Reason:         "1h egress 25GiB > 20GiB",
+			TriggeredBy:    "hub_auto",
+			IsolatedAt:     &now,
+			AutoReleaseAt:  &autoRel,
+			DroppedPackets: 42,
+			DroppedBytes:   64000,
+		},
+	}
+	rawRep := mustJSON(t, rep)
+	var decodedRep Report
+	if err := json.Unmarshal(rawRep, &decodedRep); err != nil {
+		t.Fatalf("unmarshal Report with NetGuard: %v", err)
+	}
+	if decodedRep.NetGuard == nil || !decodedRep.NetGuard.Isolated || decodedRep.NetGuard.Backend != "nft" || decodedRep.NetGuard.DroppedPackets != 42 {
+		t.Fatalf("decoded NetGuard mismatch: %+v", decodedRep.NetGuard)
+	}
+
+	ctrl := NetGuardControlParams{
+		RequestID:          "req-ng-1",
+		Action:             "isolate",
+		Mode:               "quarantine",
+		Reason:             "burst",
+		TriggeredBy:        "hub_auto",
+		AutoReleaseSeconds: 3600,
+		SSHPorts:           []int{22},
+		AllowCIDRs:         []string{"10.144.144.0/24"},
+		AllowEndpoints:     []string{"tcp:104.208.65.233:11010"},
+	}
+	mCtrl := goldenKeys(t, mustJSON(t, ctrl), "netguard.control")
+	requireKeys(t, mCtrl, "netguard.control", "request_id", "action", "mode", "ssh_ports", "allow_cidrs", "allow_endpoints")
+
+	syncParams := NetGuardSyncParams{
+		Enabled:            true,
+		LocalFailsafe:      true,
+		Mode:               "quarantine",
+		Direction:          "up",
+		MonthlyLimitBytes:  2 << 40,
+		MonthlyCutoffPct:   95,
+		QuotaBypassUntil:   now.Unix(),
+		Window10mBytes:     10 << 30,
+		Window1hBytes:      20 << 30,
+		Window24hBytes:     150 << 30,
+		SustainedRateBps:   25 << 20,
+		SustainedMinutes:   5,
+		AutoReleaseSeconds: 1800,
+		SSHPorts:           []int{22},
+		AllowCIDRs:         []string{"10.144.144.0/24"},
+		AllowEndpoints:     []string{"tcp:104.208.65.233:11010"},
+	}
+	var decodedSync NetGuardSyncParams
+	if err := json.Unmarshal(mustJSON(t, syncParams), &decodedSync); err != nil {
+		t.Fatalf("unmarshal NetGuardSyncParams: %v", err)
+	}
+	if !decodedSync.LocalFailsafe || decodedSync.Window1hBytes != 20<<30 || decodedSync.Direction != "up" {
+		t.Fatalf("decoded NetGuardSyncParams mismatch: %+v", decodedSync)
+	}
+
+	resParams := NetGuardResultParams{
+		RequestID: "req-ng-1",
+		Action:    "isolate",
+		Success:   true,
+		State:     *rep.NetGuard,
+		Timestamp: now,
+	}
+	mRes := goldenKeys(t, mustJSON(t, resParams), "netguard.result")
+	requireKeys(t, mRes, "netguard.result", "request_id", "action", "success", "state", "timestamp")
 }
 
 func mustJSON(t *testing.T, v any) []byte {

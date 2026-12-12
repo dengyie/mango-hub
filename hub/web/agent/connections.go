@@ -277,6 +277,7 @@ func RedactForGuest(report *v2.Report) {
 	report.GPU = nil
 	report.DiskIO = nil
 	report.Governor = nil
+	report.NetGuard = nil
 }
 
 func reportsAfter(reports []v2.Report, cutoff time.Time) []v2.Report {

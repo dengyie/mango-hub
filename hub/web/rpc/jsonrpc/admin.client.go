@@ -6,8 +6,10 @@ import (
 	"github.com/dengyie/mangohub/hub/database/auditlog"
 	"github.com/dengyie/mangohub/hub/database/clients"
 	"github.com/dengyie/mangohub/hub/database/records"
+	"github.com/dengyie/mangohub/hub/database/trafficguard"
 	"github.com/dengyie/mangohub/hub/internal/metricstore"
 	"github.com/dengyie/mangohub/hub/pkg/rpc"
+	"github.com/dengyie/mangohub/hub/utils/notifier"
 	agent_runtime "github.com/dengyie/mangohub/hub/web/agent"
 )
 
@@ -114,6 +116,11 @@ func adminEditClient(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.Js
 	if err := clients.SaveClient(update); err != nil {
 		return nil, rpc.MakeError(rpc.InternalError, err.Error(), nil)
 	}
+	if _, hasLimit := update["traffic_limit"]; hasLimit {
+		go notifier.SyncPolicyToAgent(uuid)
+	} else if _, hasType := update["traffic_limit_type"]; hasType {
+		go notifier.SyncPolicyToAgent(uuid)
+	}
 	actor, ip := auditActor(ctx)
 	auditlog.Log(ip, actor, "edit client:"+uuid, "info")
 	return nil, nil
@@ -135,6 +142,8 @@ func adminRemoveClient(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.
 	auditlog.Log(ip, actor, "delete client:"+params.UUID, "warn")
 	agent_runtime.DeleteConnectedClients(params.UUID)
 	agent_runtime.DeleteLatestReport(params.UUID)
+	notifier.DeleteTrafficTracker(params.UUID)
+	_ = trafficguard.DeleteByClient(params.UUID)
 	return nil, nil
 }
 

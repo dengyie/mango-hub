@@ -281,6 +281,40 @@ func TestPrepareAdminClientUpdateFiltersDisallowedColumns(t *testing.T) {
 	}
 }
 
+func TestApplyClientInfoUpdateFlipsNetGuardFlagsOff(t *testing.T) {
+	db := openMinerDB(t)
+	now := time.Now().UTC()
+	client := models.Client{
+		UUID:              "netguard-flag-client",
+		Token:             "netguard-flag-token",
+		Name:              "netguard-flag",
+		NetGuardAvailable: true,
+		NetGuardBackend:   "nft",
+		CreatedAt:         now,
+		UpdatedAt:         now,
+	}
+	if err := db.Create(&client).Error; err != nil {
+		t.Fatalf("create client: %v", err)
+	}
+	if err := applyClientInfoUpdate(db, client.UUID, map[string]interface{}{
+		"updated_at":          now,
+		"net_guard_available": false,
+		"net_guard_backend":   "",
+	}); err != nil {
+		t.Fatalf("clear netguard flags: %v", err)
+	}
+	got := reloadMinerClient(t, db, client.UUID)
+	if got.NetGuardAvailable || got.NetGuardBackend != "" {
+		t.Fatalf("expected net_guard_available=false and backend=\"\", got avail=%v backend=%q", got.NetGuardAvailable, got.NetGuardBackend)
+	}
+	if err := applyClientInfoUpdate(db, client.UUID, map[string]interface{}{
+		"updated_at":        now,
+		"net_guard_backend": 123,
+	}); err == nil {
+		t.Fatal("expected non-string net_guard_backend to fail validation")
+	}
+}
+
 func openMinerDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	dsn := fmt.Sprintf("file:%s?mode=memory&cache=shared", strings.ReplaceAll(t.Name(), "/", "_"))

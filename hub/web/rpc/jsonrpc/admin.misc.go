@@ -20,6 +20,7 @@ import (
 	"github.com/dengyie/mangohub/hub/internal/lifecycle"
 	"github.com/dengyie/mangohub/hub/internal/metricstore"
 	"github.com/dengyie/mangohub/hub/pkg/rpc"
+	"github.com/dengyie/mangohub/hub/utils/notifier"
 )
 
 // admin.misc.go
@@ -138,6 +139,24 @@ func metricKeysTouched(cfg map[string]interface{}) bool {
 	return false
 }
 
+var trafficGuardConfigKeys = map[string]struct{}{
+	config.TrafficLimitPercentageKey:       {},
+	config.TrafficGuardEnabledKey:          {},
+	config.TrafficGuardDefaultHourlyGiBKey: {},
+	config.TrafficGuardDefaultDailyGiBKey:  {},
+	config.TrafficGuardDefaultRateMiBsKey:  {},
+	config.TrafficGuardCooldownMinutesKey:  {},
+}
+
+func trafficGuardKeysTouched(cfg map[string]interface{}) bool {
+	for key := range cfg {
+		if _, ok := trafficGuardConfigKeys[key]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 func adminEditSettings(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.JsonRpcError) {
 	cfg := make(map[string]interface{})
 	if err := req.BindParams(&cfg); err != nil {
@@ -180,6 +199,9 @@ func adminEditSettings(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.
 
 	if err := config.SetMany(cfg); err != nil {
 		return nil, rpc.MakeError(rpc.InternalError, "Failed to update settings: "+err.Error(), nil)
+	}
+	if trafficGuardKeysTouched(cfg) {
+		go notifier.SyncAllConnectedPolicies()
 	}
 
 	// 配置已落库，热重载 metric store（无需重启）。旧结构必须在下一次

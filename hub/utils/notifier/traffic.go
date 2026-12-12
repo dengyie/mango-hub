@@ -23,6 +23,11 @@ var trafficCache = cache.New(30*24*time.Hour, time.Hour) // 30天缓存，1小�
 // CheckTraffic 检查各客户端流量使用情况，并在达到阈值和每+5%时提醒一次；100%时额外提醒一次
 // 由外部协程每分钟调用一次
 func CheckTraffic() {
+	// When TrafficGuard is enabled, CheckTrafficGuard handles monthly milestones,
+	// rolling window anomalies, and automatic network cutoffs without duplicate alerts.
+	if tgEnabled, err := config.GetAs[bool](config.TrafficGuardEnabledKey, true); err == nil && tgEnabled {
+		return
+	}
 	// 获取最新上报与客户端配置
 	reports := agent_runtime.GetLatestReport()
 	if len(reports) == 0 {

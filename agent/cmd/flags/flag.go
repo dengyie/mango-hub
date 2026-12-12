@@ -43,6 +43,15 @@ type Config struct {
 	// MinerControlCmd: 中心端管控本机挖矿的命令模板，必须含 {action} 占位符（hub 下发时替换为 start/stop）。
 	// Windows 经 PowerShell 执行、其它平台经 sh 执行；空=本机不接受挖矿管控。示例见文档 §mining-control。
 	MinerControlCmd string `json:"miner_control_cmd" env:"AGENT_MINER_CONTROL_CMD" flag:"miner-control-cmd"`
+	// NetGuard：核级异常流量熔断开关（独立于 DisableWebSsh，开启 --disable-web-ssh 时仍可执行可控网络隔离/放行）。
+	EnableNetGuard         bool    `json:"enable_net_guard" env:"AGENT_NET_GUARD" flag:"enable-net-guard"`
+	NetGuardSSHPorts       string  `json:"net_guard_ssh_ports" env:"AGENT_NET_GUARD_SSH_PORTS" flag:"net-guard-ssh-ports"`
+	NetGuardAllowCIDRs     string  `json:"net_guard_allow_cidrs" env:"AGENT_NET_GUARD_ALLOW_CIDRS" flag:"net-guard-allow-cidrs"`
+	NetGuardAllowEndpoints string  `json:"net_guard_allow_endpoints" env:"AGENT_NET_GUARD_ALLOW_ENDPOINTS" flag:"net-guard-allow-endpoints"`
+	NetGuardStateFile      string  `json:"net_guard_state_file" env:"AGENT_NET_GUARD_STATE_FILE" flag:"net-guard-state-file"`
+	NetGuardLocalHourlyGiB float64 `json:"net_guard_local_hourly_gib" env:"AGENT_NET_GUARD_LOCAL_HOURLY_GIB" flag:"net-guard-local-hourly-gib"`
+	NetGuardLocalDailyGiB  float64 `json:"net_guard_local_daily_gib" env:"AGENT_NET_GUARD_LOCAL_DAILY_GIB" flag:"net-guard-local-daily-gib"`
+	NetStaticFile          string  `json:"netstatic_file" env:"AGENT_NETSTATIC_FILE" flag:"netstatic-file"`
 }
 
 var GlobalConfig = &Config{}

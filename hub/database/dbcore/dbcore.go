@@ -625,6 +625,8 @@ func doInitialize() error {
 		&models.Clipboard{},
 		&models.LoadNotification{},
 		&models.OfflineNotification{},
+		&models.TrafficGuardPolicy{},
+		&models.TrafficGuardEvent{},
 		&models.PingTask{},
 		&models.OidcProvider{},
 		&models.MessageSenderProvider{},

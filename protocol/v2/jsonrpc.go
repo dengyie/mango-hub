@@ -23,7 +23,68 @@ const (
 	MethodAgentSSHAuthorize    = "agent.ssh.authorize"
 	MethodAgentSSHRevoke       = "agent.ssh.revoke"
 	MethodAgentSSHTicketResult = "agent.ssh.ticketResult"
+	MethodAgentNetGuardControl = "agent.netguard.control"
+	MethodAgentNetGuardSync    = "agent.netguard.sync"
+	MethodAgentNetGuardResult  = "agent.netguard.result"
 )
+
+// NetGuardReport 描述节点当前网络熔断/隔离守护状态。
+type NetGuardReport struct {
+	Available      bool       `json:"available"`
+	Backend        string     `json:"backend,omitempty"`
+	Isolated       bool       `json:"isolated"`
+	Mode           string     `json:"mode,omitempty"`
+	Reason         string     `json:"reason,omitempty"`
+	TriggeredBy    string     `json:"triggered_by,omitempty"`
+	IsolatedAt     *time.Time `json:"isolated_at,omitempty"`
+	AutoReleaseAt  *time.Time `json:"auto_release_at,omitempty"`
+	DroppedPackets uint64     `json:"dropped_packets,omitempty"`
+	DroppedBytes   uint64     `json:"dropped_bytes,omitempty"`
+	LastError      string     `json:"last_error,omitempty"`
+}
+
+// NetGuardControlParams 为 Hub 下发给 Agent 的即时隔离/解除/状态控制参数。
+type NetGuardControlParams struct {
+	RequestID          string   `json:"request_id"`
+	Action             string   `json:"action"` // "isolate" | "release" | "status"
+	Mode               string   `json:"mode,omitempty"`
+	Reason             string   `json:"reason,omitempty"`
+	TriggeredBy        string   `json:"triggered_by,omitempty"` // "hub_auto" | "hub_manual"
+	AutoReleaseSeconds int64    `json:"auto_release_seconds,omitempty"`
+	SSHPorts           []int    `json:"ssh_ports,omitempty"`
+	AllowCIDRs         []string `json:"allow_cidrs,omitempty"`
+	AllowEndpoints     []string `json:"allow_endpoints,omitempty"`
+}
+
+// NetGuardSyncParams 为 Hub 下发给 Agent 的本地断网兜底策略快照。
+type NetGuardSyncParams struct {
+	Enabled            bool     `json:"enabled"`
+	LocalFailsafe      bool     `json:"local_failsafe"`
+	Mode               string   `json:"mode,omitempty"`
+	Direction          string   `json:"direction,omitempty"`
+	MonthlyLimitBytes  int64    `json:"monthly_limit_bytes,omitempty"`
+	MonthlyCutoffPct   float64  `json:"monthly_cutoff_pct,omitempty"`
+	QuotaBypassUntil   int64    `json:"quota_bypass_until,omitempty"`
+	Window10mBytes     int64    `json:"window_10m_bytes,omitempty"`
+	Window1hBytes      int64    `json:"window_1h_bytes,omitempty"`
+	Window24hBytes     int64    `json:"window_24h_bytes,omitempty"`
+	SustainedRateBps   int64    `json:"sustained_rate_bps,omitempty"`
+	SustainedMinutes   int      `json:"sustained_minutes,omitempty"`
+	AutoReleaseSeconds int64    `json:"auto_release_seconds,omitempty"`
+	SSHPorts           []int    `json:"ssh_ports,omitempty"`
+	AllowCIDRs         []string `json:"allow_cidrs,omitempty"`
+	AllowEndpoints     []string `json:"allow_endpoints,omitempty"`
+}
+
+// NetGuardResultParams 为 Agent 向 Hub 上报的隔离/解除执行回执或本地自触发事件。
+type NetGuardResultParams struct {
+	RequestID string         `json:"request_id"`
+	Action    string         `json:"action"`
+	Success   bool           `json:"success"`
+	Error     string         `json:"error,omitempty"`
+	State     NetGuardReport `json:"state"`
+	Timestamp time.Time      `json:"timestamp"`
+}
 
 type SSHAuthorizeParams struct {
 	TicketID   string    `json:"ticket_id"`
@@ -103,6 +164,7 @@ type Report struct {
 	// pause 档会停掉矿工服务,mining 整体缺失,若档位嵌在 mining 里就会在
 	// 最该显示「暂停(让卡)」的时刻从面板消失。
 	Governor  *GovernorReport `json:"governor,omitempty"`
+	NetGuard  *NetGuardReport `json:"net_guard,omitempty"`
 	DiskIO    []DiskIOReport  `json:"disk_io,omitempty"`
 	Uptime    int64           `json:"uptime"`
 	Process   int             `json:"process"`

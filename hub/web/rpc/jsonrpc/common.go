@@ -329,6 +329,8 @@ func getNodes(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.JsonRpcEr
 func clearMinerCapability(node *models.Client) {
 	node.MinerConfigured = false
 	node.MinerControllable = false
+	node.NetGuardAvailable = false
+	node.NetGuardBackend = ""
 }
 
 func gpuUsageFromReport(rep *v2.Report) float32 {
@@ -453,6 +455,7 @@ func getNodesLatestStatus(ctx context.Context, req *rpc.JsonRpcRequest) (any, *r
 		Connections     int                 `json:"connections"`
 		ConnectionsUdp  int                 `json:"connections_udp"`
 		Mining          *miningLiveStatus   `json:"mining,omitempty"`
+		NetGuard        *v2.NetGuardReport  `json:"net_guard,omitempty"`
 		Online          bool                `json:"online"`
 		Uptime          int64               `json:"uptime"`
 		Ping            map[string]pingStat `json:"ping"`
@@ -518,6 +521,10 @@ func getNodesLatestStatus(ctx context.Context, req *rpc.JsonRpcRequest) (any, *r
 			rl.GpuCount = rep.GPU.Count
 			rl.GpuAverageUsage = rep.GPU.AverageUsage
 			rl.GpuDetailedInfo = rep.GPU.DetailedInfo
+		}
+		if isAdmin && rep.NetGuard != nil {
+			ng := *rep.NetGuard
+			rl.NetGuard = &ng
 		}
 		respMap[uuid] = rl
 	}

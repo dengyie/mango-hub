@@ -24,9 +24,10 @@ unix时间戳，单位秒
 只有在启动、停止和保存时，才会进行文件的读写操作
 */
 var (
-	DefaultDataPreserveDay = 31.0      // in days，保存最近多少天的数据，过期数据会被删除
-	DefaultDetectInterval  = 2.0       // in seconds，采集间隔
-	DefaultSaveInterval    = 60.0 * 10 // in seconds，写入到磁盘的间隔，避免大量IO操作，保存到文件的间隔也是这个值，而不是DetectInterval
+	DefaultDataPreserveDay = 31.0              // in days，保存最近多少天的数据，过期数据会被删除
+	DefaultDetectInterval  = 2.0               // in seconds，采集间隔
+	DefaultSaveInterval    = 60.0 * 10         // in seconds，写入到磁盘的间隔，避免大量IO操作，保存到文件的间隔也是这个值，而不是DetectInterval
+	DefaultFlushDeltaBytes = uint64(512 << 20) // 512 MiB 突发未落盘增量阈值：防止异常飙量期间进程崩溃丢失过多流量账本
 	SaveFilePath           = "./net_static.json"
 )
 
@@ -65,7 +66,8 @@ var (
 	store NetStatic
 
 	// 上次采集到的累计字节数（用于计算 delta）
-	lastCounters = map[string]struct{ Tx, Rx uint64 }{}
+	lastCounters    = map[string]struct{ Tx, Rx uint64 }{}
+	dirtyDeltaBytes uint64
 )
 
 func nowUnix() uint64 { return uint64(time.Now().Unix()) }
@@ -219,11 +221,19 @@ func sampleOnceLocked() {
 			// 首次采样不记录
 			if dtx > 0 || drx > 0 {
 				staticCache[name] = append(staticCache[name], TrafficData{Timestamp: ts, Tx: dtx, Rx: drx})
+				dirtyDeltaBytes += dtx + drx
 			} else {
 				// 即便为 0，也可以记录，但为了降低噪音与占用，这里忽略 0
 			}
 		}
 		lastCounters[name] = struct{ Tx, Rx uint64 }{Tx: curTx, Rx: curRx}
+	}
+	if dirtyDeltaBytes >= DefaultFlushDeltaBytes {
+		flushCacheLocked(ts)
+		purgeExpiredLocked()
+		if err := saveToFileLocked(); err == nil {
+			dirtyDeltaBytes = 0
+		}
 	}
 }
 
@@ -243,6 +253,7 @@ func flushCacheLocked(ts uint64) {
 	}
 	// 清空缓存
 	staticCache = make(map[string][]TrafficData)
+	dirtyDeltaBytes = 0
 }
 
 // startGoroutinesLocked 启动采集和保存的 goroutines（调用前必须已持有锁）
@@ -269,7 +280,9 @@ func startGoroutinesLocked() {
 				mu.Lock()
 				flushCacheLocked(uint64(t.Unix()))
 				purgeExpiredLocked()
-				_ = saveToFileLocked()
+				if err := saveToFileLocked(); err == nil {
+					dirtyDeltaBytes = 0
+				}
 				mu.Unlock()
 			case <-stopCh:
 				return
@@ -327,6 +340,7 @@ func Clear() error {
 	store.Interfaces = make(map[string][]TrafficData)
 	staticCache = make(map[string][]TrafficData)
 	lastCounters = map[string]struct{ Tx, Rx uint64 }{}
+	dirtyDeltaBytes = 0
 	// 不落盘，等下次保存或停止时写
 	return nil
 }

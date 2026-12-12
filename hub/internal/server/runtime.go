@@ -20,6 +20,7 @@ import (
 	d_notification "github.com/dengyie/mangohub/hub/database/notification"
 	"github.com/dengyie/mangohub/hub/database/ssh"
 	"github.com/dengyie/mangohub/hub/database/tasks"
+	"github.com/dengyie/mangohub/hub/database/trafficguard"
 	"github.com/dengyie/mangohub/hub/internal/config"
 	"github.com/dengyie/mangohub/hub/internal/earnings"
 	"github.com/dengyie/mangohub/hub/internal/lifecycle"
@@ -59,6 +60,7 @@ func (a *App) StartBackground() error {
 	// cannot delay the listener.
 	runMainDBIntegrityGuard()
 	go runMetricStoreIntegrityGuard()
+	notifier.InitTrafficGuard()
 	registerScheduledWork()
 	a.addCleanup("scheduler", func(context.Context) error {
 		scheduler.StopAll()
@@ -219,6 +221,9 @@ func registerScheduledWork() {
 	if err := scheduler.AddFunc("notifier:traffic", "@every 1m", notifier.CheckTraffic); err != nil {
 		logger.ErrorArgs("server", "Failed to add traffic notification task:", err)
 	}
+	if err := scheduler.AddFunc("notifier:traffic-guard", "@every 30s", notifier.CheckTrafficGuard); err != nil {
+		logger.ErrorArgs("server", "Failed to add traffic guard task:", err)
+	}
 	if err := scheduler.AddFunc("notifier:expire", "0 0 9 * * *", notifier.CheckExpireScheduledWork); err != nil {
 		logger.ErrorArgs("server", "Failed to add expire notification task:", err)
 	}
@@ -332,6 +337,9 @@ func cleanupScheduledData() {
 	}
 	auditlog.RemoveOldLogs()
 	accounts.RemoveExpiredSessions()
+	if _, err := trafficguard.CleanupOldEvents(time.Now().UTC().Add(-90 * 24 * time.Hour)); err != nil {
+		logger.Errorf("server", "Failed to clean expired traffic guard events: %v", err)
+	}
 }
 
 func compactMetricStore(ctx context.Context) {

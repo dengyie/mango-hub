@@ -268,4 +268,16 @@ func registerAdminRoutes(r *gin.Engine) {
 		sshGroup.POST("/ticket/request", jsonRpc.Bind("admin:requestSSHTicket"))
 		sshGroup.POST("/ticket/revoke", jsonRpc.Bind("admin:revokeSSHTicket"))
 	}
+
+	// traffic guard (anomaly detection & network kill-switch)
+	tgGroup := g.Group("/traffic-guard")
+	{
+		tgGroup.GET("/", jsonRpc.Bind("admin:listTrafficGuard"))
+		tgGroup.GET("/events", jsonRpc.Bind("admin:listTrafficGuardEvents", jsonRpc.WithQuery("uuid", "severity", "limit")))
+		tgGroup.GET("/:uuid", jsonRpc.Bind("admin:getTrafficGuard", jsonRpc.WithPath("uuid")))
+		tgGroup.POST("/:uuid/policy", jsonRpc.Bind("admin:upsertTrafficGuardPolicy", jsonRpc.WithPath("uuid")))
+		tgGroup.DELETE("/:uuid/policy", jsonRpc.Bind("admin:deleteTrafficGuardPolicy", jsonRpc.WithPath("uuid")))
+		tgGroup.POST("/:uuid/isolate", api.RequireSensitive2FA(), jsonRpc.Bind("admin:isolateTrafficGuard", jsonRpc.WithPath("uuid")))
+		tgGroup.POST("/:uuid/release", api.RequireSensitive2FA(), jsonRpc.Bind("admin:releaseTrafficGuard", jsonRpc.WithPath("uuid")))
+	}
 }

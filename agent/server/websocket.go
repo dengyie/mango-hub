@@ -16,6 +16,7 @@ import (
 
 	"github.com/dengyie/mangohub/agent/dnsresolver"
 	"github.com/dengyie/mangohub/agent/monitoring"
+	"github.com/dengyie/mangohub/agent/netguard"
 	"github.com/dengyie/mangohub/agent/reconnect"
 	"github.com/dengyie/mangohub/agent/sshauth"
 	"github.com/dengyie/mangohub/agent/terminal"
@@ -29,7 +30,23 @@ var (
 	v2AckMu       sync.Mutex
 	v2AckEventIDs []string
 	v2SeenEvents  = make(map[string]time.Time)
+
+	activeWSConnMu sync.RWMutex
+	activeWSConn   *ws.SafeConn
 )
+
+func setActiveWSConn(c *ws.SafeConn) {
+	activeWSConnMu.Lock()
+	activeWSConn = c
+	activeWSConnMu.Unlock()
+}
+
+func getActiveWSConn() *ws.SafeConn {
+	activeWSConnMu.RLock()
+	c := activeWSConn
+	activeWSConnMu.RUnlock()
+	return c
+}
 
 const (
 	v2SeenEventTTL   = 10 * time.Minute
@@ -50,8 +67,12 @@ const (
 var readDrainGrace = 500 * time.Millisecond
 
 func EstablishWebSocketConnection() {
+	netguard.SetOnResultCallback(func(res v2.NetGuardResultParams) {
+		reportNetGuardResult(getActiveWSConn(), res)
+	})
 	var conn *ws.SafeConn
 	defer func() {
+		setActiveWSConn(nil)
 		if conn != nil {
 			conn.Close()
 		}
@@ -124,6 +145,7 @@ func EstablishWebSocketConnection() {
 					conn, err = connectWebSocket(websocketEndpoint)
 					if err == nil {
 						log.Println("WebSocket connected using v2 protocol")
+						setActiveWSConn(conn)
 						done := make(chan struct{})
 						readDone = done
 						readDisconn = &reconnect.Disconnect{}
@@ -145,6 +167,7 @@ func EstablishWebSocketConnection() {
 						return
 					}
 					log.Println("WebSocket recovered from POST fallback")
+					setActiveWSConn(conn)
 					done := make(chan struct{})
 					readDone = done
 					readDisconn = &reconnect.Disconnect{}
@@ -161,6 +184,7 @@ func EstablishWebSocketConnection() {
 			err = conn.WriteMessageWithDeadline(websocket.TextMessage, data, wsWriteTimeout)
 			if err != nil {
 				log.Println("Failed to send WebSocket message:", err)
+				setActiveWSConn(nil)
 				nextConnectAt = time.Now().Add(backoff.MarkDisconnected(time.Now(), mergeReadDisconnect(err), reconnectBase))
 				conn.Close()
 				conn = nil // Mark connection as dead
@@ -173,6 +197,7 @@ func EstablishWebSocketConnection() {
 				err := conn.WriteMessageWithDeadline(websocket.PingMessage, nil, wsWriteTimeout)
 				if err != nil {
 					log.Println("Failed to send heartbeat:", err)
+					setActiveWSConn(nil)
 					nextConnectAt = time.Now().Add(backoff.MarkDisconnected(time.Now(), mergeReadDisconnect(err), reconnectBase))
 					conn.Close()
 					conn = nil // Mark connection as dead
@@ -181,6 +206,7 @@ func EstablishWebSocketConnection() {
 				}
 			}
 		case <-readDone:
+			setActiveWSConn(nil)
 			disconn := reconnect.Disconnect{}
 			if readDisconn != nil {
 				disconn = *readDisconn
@@ -256,7 +282,7 @@ func runV2PullLoop(ctx context.Context) {
 		pullID := fmt.Sprintf("pull-%d", time.Now().UnixNano())
 		ackIDs := snapshotV2AckEventIDs()
 		payload := v2.NewRequest(pullID, v2.MethodAgentPull, map[string]interface{}{
-			"capabilities":  []string{"exec", "ping", "message", "event", "terminal", "file"},
+			"capabilities":  []string{"exec", "ping", "message", "event", "terminal", "file", "netguard"},
 			"ack_event_ids": ackIDs,
 		})
 		resp, err := postV2RequestContext(ctx, payload)
@@ -557,10 +583,47 @@ func processV2Event(conn *ws.SafeConn, method string, params interface{}, eventI
 		} else {
 			log.Printf("bad v2 ssh revoke params: %v", err)
 		}
+	case v2.MethodAgentNetGuardControl:
+		var p v2.NetGuardControlParams
+		if err := v2.BindParams(params, &p); err == nil {
+			go func() {
+				res := netguard.HandleControl(p)
+				reportNetGuardResult(conn, res)
+			}()
+			return true
+		} else {
+			log.Printf("bad v2 netguard control params: %v", err)
+		}
+	case v2.MethodAgentNetGuardSync:
+		var p v2.NetGuardSyncParams
+		if err := v2.BindParams(params, &p); err == nil {
+			netguard.HandleSync(p)
+			return true
+		} else {
+			log.Printf("bad v2 netguard sync params: %v", err)
+		}
 	default:
 		log.Printf("unknown v2 event method %s", method)
 	}
 	return false
+}
+
+func reportNetGuardResult(conn *ws.SafeConn, res v2.NetGuardResultParams) {
+	payload := v2.Request{
+		JSONRPC: v2.Version,
+		Method:  v2.MethodAgentNetGuardResult,
+		Params:  res,
+	}
+	if conn != nil {
+		if err := conn.WriteJSONWithDeadline(payload, wsWriteTimeout); err == nil {
+			return
+		} else {
+			log.Printf("[netguard] Failed to report result over WebSocket, falling back to POST: %v", err)
+		}
+	}
+	if err := postV2RPC(payload); err != nil {
+		log.Printf("[netguard] Failed to report result over POST: %v", err)
+	}
 }
 
 func reportSSHTicketResult(conn *ws.SafeConn, ticketID string, success bool, authErr error) {

@@ -19,6 +19,7 @@ import (
 	"github.com/dengyie/mangohub/agent/dnsresolver"
 	"github.com/dengyie/mangohub/agent/monitoring/netstatic"
 	monitoring "github.com/dengyie/mangohub/agent/monitoring/unit"
+	"github.com/dengyie/mangohub/agent/netguard"
 	"github.com/dengyie/mangohub/agent/server"
 	"github.com/dengyie/mangohub/agent/sshauth"
 	"github.com/dengyie/mangohub/agent/update"
@@ -53,12 +54,24 @@ var RootCmd = &cobra.Command{
 
 		stopWarning := startSecurityWarning(stopCtx)
 		defer stopWarning()
-		shutdown := newShutdownCoordinator(stopWarning, netstatic.Stop, os.Exit)
+		shutdown := newShutdownCoordinator(stopWarning, func() error {
+			netguard.Stop()
+			return netstatic.Stop()
+		}, os.Exit)
 		go func() {
 			<-stopCtx.Done()
 			log.Printf("shutting down gracefully...")
 			shutdown.shutdown(0)
 		}()
+
+		if flags.NetStaticFile != "" {
+			netstatic.SaveFilePath = flags.NetStaticFile
+		}
+
+		if err := initNetGuardFromFlags(); err != nil {
+			log.Printf("[netguard] initialization warning: %v", err)
+		}
+		defer netguard.Stop()
 
 		if flags.MonthRotate != 0 {
 			err := netstatic.StartOrContinue()
@@ -237,7 +250,34 @@ func init() {
 	RootCmd.PersistentFlags().Uint64Var(&flags.ForceDiskTotal, "force-disk-total", 0, "Override disk total in bytes (panel quota)")
 	RootCmd.PersistentFlags().StringVar(&flags.MinerAPIUrl, "miner-api-url", "", "Miner statistics API URL (SRBMiner /api/v2/status); empty disables mining reporting")
 	RootCmd.PersistentFlags().StringVar(&flags.MinerControlCmd, "miner-control-cmd", "", "Miner start/stop command template; must contain {action}. Empty disables mining control")
+	RootCmd.PersistentFlags().BoolVar(&flags.EnableNetGuard, "enable-net-guard", false, "Enable kernel-level NetGuard traffic kill-switch and local failsafe")
+	RootCmd.PersistentFlags().StringVar(&flags.NetGuardSSHPorts, "net-guard-ssh-ports", "22", "Comma-separated SSH ports kept reachable during NetGuard quarantine")
+	RootCmd.PersistentFlags().StringVar(&flags.NetGuardAllowCIDRs, "net-guard-allow-cidrs", "", "Comma-separated destination CIDRs kept reachable (rate-limited) during NetGuard quarantine")
+	RootCmd.PersistentFlags().StringVar(&flags.NetGuardAllowEndpoints, "net-guard-allow-endpoints", "", "Comma-separated destination endpoints (proto:ip:port) kept reachable during NetGuard quarantine")
+	RootCmd.PersistentFlags().StringVar(&flags.NetGuardStateFile, "net-guard-state-file", netguard.DefaultStateFile, "Path to persisted NetGuard isolation state file")
+	RootCmd.PersistentFlags().Float64Var(&flags.NetGuardLocalHourlyGiB, "net-guard-local-hourly-gib", 0, "Optional local autonomous failsafe 1h threshold in GiB (0 disables)")
+	RootCmd.PersistentFlags().Float64Var(&flags.NetGuardLocalDailyGiB, "net-guard-local-daily-gib", 0, "Optional local autonomous failsafe 24h threshold in GiB (0 disables)")
+	RootCmd.PersistentFlags().StringVar(&flags.NetStaticFile, "netstatic-file", netstatic.SaveFilePath, "Path to net_static.json persistence file")
 	RootCmd.PersistentFlags().ParseErrorsWhitelist.UnknownFlags = true
+}
+
+func initNetGuardFromFlags() error {
+	sshPorts, err := netguard.ParseSSHPorts(flags.NetGuardSSHPorts)
+	if err != nil {
+		return err
+	}
+	allowCIDRs := netguard.ParseCSVList(flags.NetGuardAllowCIDRs)
+	allowEndpoints := netguard.ParseCSVList(flags.NetGuardAllowEndpoints)
+	return netguard.Init(netguard.InitConfig{
+		Enabled:        flags.EnableNetGuard,
+		StateFile:      flags.NetGuardStateFile,
+		EndpointURL:    flags.Endpoint,
+		SSHPorts:       sshPorts,
+		AllowCIDRs:     allowCIDRs,
+		AllowEndpoints: allowEndpoints,
+		LocalHourlyGiB: flags.NetGuardLocalHourlyGiB,
+		LocalDailyGiB:  flags.NetGuardLocalDailyGiB,
+	})
 }
 
 func loadConfiguration(cmd *cobra.Command) error {

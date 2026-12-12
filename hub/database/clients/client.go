@@ -176,11 +176,12 @@ func SaveClientInfo(update map[string]interface{}) error {
 	return applyClientInfoUpdate(db, clientUUID, update)
 }
 
-// normalizeMinerFlags keeps only real booleans. A string or number must not
-// reach SQLite: the column is numeric, and a type error would otherwise land
-// after the rest of the basic-info row had already been committed.
+// normalizeMinerFlags keeps only real booleans for agent capability flags
+// (miner_configured, miner_controllable, net_guard_available). A string or number
+// must not reach SQLite: the column is numeric, and a type error would otherwise
+// land after the rest of the basic-info row had already been committed.
 func normalizeMinerFlags(update map[string]interface{}) error {
-	for _, key := range []string{"miner_configured", "miner_controllable"} {
+	for _, key := range []string{"miner_configured", "miner_controllable", "net_guard_available"} {
 		value, ok := update[key]
 		if !ok {
 			continue
@@ -197,15 +198,24 @@ func normalizeMinerFlags(update map[string]interface{}) error {
 		}
 		update[key] = flag
 	}
+	if value, ok := update["net_guard_backend"]; ok {
+		if value == nil {
+			delete(update, "net_guard_backend")
+		} else if s, ok := value.(string); !ok {
+			return fmt.Errorf("net_guard_backend must be a string")
+		} else {
+			update["net_guard_backend"] = s
+		}
+	}
 	return nil
 }
 
 // applyClientInfoUpdate writes a basic-info payload.
-// GORM Updates(map) skips false, so the miner flags are written with an
-// explicit column list and can flip back off. A payload that omits a flag
-// leaves the stored value alone, which keeps older agents from clearing it.
-// Both writes share one transaction: a failure on the flags must not leave
-// the new version and CPU fields committed beside the old capability bits.
+// GORM Updates(map) skips false/empty-string values, so the capability flags are
+// written with an explicit column list and can flip back off. A payload that
+// omits a flag leaves the stored value alone, which keeps older agents from
+// clearing it. Both writes share one transaction: a failure on the flags must
+// not leave the new version and CPU fields committed beside the old capability bits.
 func applyClientInfoUpdate(db *gorm.DB, clientUUID string, update map[string]interface{}) error {
 	if err := normalizeMinerFlags(update); err != nil {
 		return err
@@ -222,8 +232,8 @@ func applyClientInfoUpdate(db *gorm.DB, clientUUID string, update map[string]int
 	}
 
 	minerFlags := map[string]interface{}{}
-	minerCols := make([]string, 0, 2)
-	for _, key := range []string{"miner_configured", "miner_controllable"} {
+	minerCols := make([]string, 0, 4)
+	for _, key := range []string{"miner_configured", "miner_controllable", "net_guard_available", "net_guard_backend"} {
 		value, ok := update[key]
 		if !ok {
 			continue
@@ -360,38 +370,40 @@ func RenewClientExpiredAt(clientUUID string, expectedExpire, newExpire time.Time
 }
 
 var adminEditableClientColumns = map[string]struct{}{
-	"name":               {},
-	"token":              {},
-	"remark":             {},
-	"public_remark":      {},
-	"group":              {},
-	"tags":               {},
-	"weight":             {},
-	"price":              {},
-	"currency":           {},
-	"billing_cycle":      {},
-	"expired_at":         {},
-	"auto_renewal":       {},
-	"traffic_limit":      {},
-	"traffic_limit_type": {},
-	"hidden":             {},
-	"miner_configured":   {},
-	"miner_controllable": {},
-	"region":             {},
-	"cpu_name":           {},
-	"virtualization":     {},
-	"arch":               {},
-	"cpu_cores":          {},
-	"cpu_physical_cores": {},
-	"os":                 {},
-	"kernel_version":     {},
-	"gpu_name":           {},
-	"ipv4":               {},
-	"ipv6":               {},
-	"mem_total":          {},
-	"swap_total":         {},
-	"disk_total":         {},
-	"version":            {},
+	"name":                {},
+	"token":               {},
+	"remark":              {},
+	"public_remark":       {},
+	"group":               {},
+	"tags":                {},
+	"weight":              {},
+	"price":               {},
+	"currency":            {},
+	"billing_cycle":       {},
+	"expired_at":          {},
+	"auto_renewal":        {},
+	"traffic_limit":       {},
+	"traffic_limit_type":  {},
+	"hidden":              {},
+	"miner_configured":    {},
+	"miner_controllable":  {},
+	"net_guard_available": {},
+	"net_guard_backend":   {},
+	"region":              {},
+	"cpu_name":            {},
+	"virtualization":      {},
+	"arch":                {},
+	"cpu_cores":           {},
+	"cpu_physical_cores":  {},
+	"os":                  {},
+	"kernel_version":      {},
+	"gpu_name":            {},
+	"ipv4":                {},
+	"ipv6":                {},
+	"mem_total":           {},
+	"swap_total":          {},
+	"disk_total":          {},
+	"version":             {},
 }
 
 func prepareAdminClientUpdate(updates map[string]interface{}) (string, map[string]interface{}, error) {

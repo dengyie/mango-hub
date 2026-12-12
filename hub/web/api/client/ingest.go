@@ -8,6 +8,7 @@ import (
 	"github.com/dengyie/mangohub/hub/database/models"
 	"github.com/dengyie/mangohub/hub/database/tasks"
 	"github.com/dengyie/mangohub/hub/internal/metricstore"
+	"github.com/dengyie/mangohub/hub/utils/notifier"
 	agent_runtime "github.com/dengyie/mangohub/hub/web/agent"
 	v2 "github.com/dengyie/mangohub/protocol/v2"
 )
@@ -29,6 +30,7 @@ func ingestReport(uuid string, report v2.Report, markPresence bool) error {
 		return err
 	}
 	agent_runtime.RecordReport(savedReport)
+	notifier.ObserveClientReport(savedReport)
 	agent_runtime.MarkV2Client(uuid)
 	if markPresence {
 		refreshPostPresence(uuid)

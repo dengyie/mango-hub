@@ -78,6 +78,7 @@ func handleV2RPC(uuid string, req v2.Request, allowWait bool) v2.Response {
 		if err := ingestBasicInfo(uuid, params.Info, ""); err != nil {
 			return v2.Error(req.ID, -32000, "failed to save basic info", err.Error())
 		}
+		go notifier.SyncPolicyToAgent(uuid)
 		return v2.Success(req.ID, gin.H{"status": "success"})
 	case v2.MethodAgentPingResult:
 		var params v2.PingResultParams
@@ -144,6 +145,13 @@ func handleV2RPC(uuid string, req v2.Request, allowWait bool) v2.Response {
 		if err := ssh.UpdateSSHTicketResult(params.TicketID, params.Success, params.Error); err != nil {
 			return v2.Error(req.ID, -32000, "failed to update ticket result", err.Error())
 		}
+		return v2.Success(req.ID, gin.H{"status": "success"})
+	case v2.MethodAgentNetGuardResult:
+		var params v2.NetGuardResultParams
+		if err := bindV2Params(req.Params, &params); err != nil {
+			return v2.Error(req.ID, -32602, "invalid netguard result params", err.Error())
+		}
+		notifier.HandleNetGuardResult(uuid, params)
 		return v2.Success(req.ID, gin.H{"status": "success"})
 	default:
 		return v2.Error(req.ID, -32601, "method not found", req.Method)
@@ -245,6 +253,7 @@ func WebSocketV2RPC(c *gin.Context) {
 	if !pushQueuedV2Events(conn, uuid) {
 		return
 	}
+	go notifier.SyncPolicyToAgent(uuid)
 
 	for {
 		conn.SetReadDeadline(time.Now().Add(readWait))

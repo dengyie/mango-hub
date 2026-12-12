@@ -22,6 +22,8 @@ func TestGuestNodeListsHideMinerCapability(t *testing.T) {
 		Name:              "visible-miner",
 		MinerConfigured:   true,
 		MinerControllable: true,
+		NetGuardAvailable: true,
+		NetGuardBackend:   "nft",
 		CreatedAt:         now,
 		UpdatedAt:         now,
 	}).Error; err != nil {
@@ -46,8 +48,8 @@ func TestGuestNodeListsHideMinerCapability(t *testing.T) {
 	if err := json.Unmarshal(guestJSON, &guest); err != nil {
 		t.Fatalf("unmarshal guest: %v", err)
 	}
-	if guest["miner_configured"] == true || guest["miner_controllable"] == true {
-		t.Fatalf("guest getNodes leaked miner capability: %s", guestJSON)
+	if guest["miner_configured"] == true || guest["miner_controllable"] == true || guest["net_guard_available"] == true || guest["net_guard_backend"] == "nft" {
+		t.Fatalf("guest getNodes leaked admin-only capability: %s", guestJSON)
 	}
 
 	publicRes, jerr := publicGetNodesInformation(guestCtx, rpc.NewRequest(1, "public:getNodesInformation", nil))
@@ -63,8 +65,8 @@ func TestGuestNodeListsHideMinerCapability(t *testing.T) {
 		t.Fatalf("unmarshal public: %v", err)
 	}
 	for _, node := range public {
-		if node["uuid"] == uuid && (node["miner_configured"] == true || node["miner_controllable"] == true) {
-			t.Fatalf("public node list leaked miner capability: %s", publicJSON)
+		if node["uuid"] == uuid && (node["miner_configured"] == true || node["miner_controllable"] == true || node["net_guard_available"] == true || node["net_guard_backend"] == "nft") {
+			t.Fatalf("public node list leaked admin-only capability: %s", publicJSON)
 		}
 	}
 
@@ -83,7 +85,7 @@ func TestGuestNodeListsHideMinerCapability(t *testing.T) {
 	if err := json.Unmarshal(adminJSON, &admin); err != nil {
 		t.Fatalf("unmarshal admin: %v", err)
 	}
-	if admin["miner_configured"] != true || admin["miner_controllable"] != true {
-		t.Fatalf("admin lost miner capability: %s", adminJSON)
+	if admin["miner_configured"] != true || admin["miner_controllable"] != true || admin["net_guard_available"] != true || admin["net_guard_backend"] != "nft" {
+		t.Fatalf("admin lost capability fields: %s", adminJSON)
 	}
 }

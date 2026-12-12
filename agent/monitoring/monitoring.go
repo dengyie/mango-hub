@@ -4,9 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"time"
 
 	pkg_flags "github.com/dengyie/mangohub/agent/cmd/flags"
 	unit "github.com/dengyie/mangohub/agent/monitoring/unit"
+	"github.com/dengyie/mangohub/agent/netguard"
+	v2 "github.com/dengyie/mangohub/protocol/v2"
 )
 
 var flags = pkg_flags.GlobalConfig
@@ -22,6 +25,7 @@ type report struct {
 	// Governor 是 power_governor 自适应功率档位,刻意放在报告顶层而不是 mining 内:
 	// pause 档会停掉矿工服务、mining 整体缺失,档位必须独立存活才能被面板看到。
 	Governor    *unit.GovernorStat `json:"governor,omitempty"`
+	NetGuard    *v2.NetGuardReport `json:"net_guard,omitempty"`
 	Network     networkReport      `json:"network"`
 	Connections connectionsReport  `json:"connections"`
 	GPU         interface{}        `json:"gpu,omitempty"`
@@ -113,6 +117,8 @@ func GenerateReport() []byte {
 		message += fmt.Sprintf("failed to get network speed: %v\n", err)
 	}
 	data.Network = networkReport{Up: networkUp, Down: networkDown, TotalUp: totalUp, TotalDown: totalDown}
+	netguard.ObserveTraffic(time.Now().UTC(), totalUp, totalDown, networkUp, networkDown)
+	data.NetGuard = netguard.Snapshot()
 
 	tcpCount, udpCount, err := unit.ConnectionsCount()
 	if err != nil {

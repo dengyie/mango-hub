@@ -42,7 +42,11 @@ type Client struct {
 	// It survives the miner being stopped; it is not a live-hashrate signal.
 	MinerConfigured bool `json:"miner_configured" gorm:"default:false"`
 	// MinerControllable is true when the agent has a start/stop template and remote exec is on.
-	MinerControllable bool      `json:"miner_controllable" gorm:"default:false"`
+	MinerControllable bool `json:"miner_controllable" gorm:"default:false"`
+	// NetGuardAvailable / NetGuardBackend report whether the agent was started with kernel
+	// firewall kill-switch capability (independent of remote exec / web SSH).
+	NetGuardAvailable bool      `json:"net_guard_available" gorm:"default:false"`
+	NetGuardBackend   string    `json:"net_guard_backend,omitempty" gorm:"type:varchar(20)"`
 	TrafficLimit      int64     `json:"traffic_limit" gorm:"type:bigint"`
 	TrafficLimitType  string    `json:"traffic_limit_type" gorm:"type:varchar(10);default:'max'"` // 流量阈值类型：sum max min up down
 	CreatedAt         time.Time `json:"created_at"`
