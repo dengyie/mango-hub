@@ -49,15 +49,16 @@ const (
 var (
 	defaultTrafficWindow = NewTrafficWindowTracker()
 
-	tgStateMu          sync.Mutex
-	cutoffStreaks      = make(map[string]int)
-	cutoffPendingUntil = make(map[string]time.Time)
-	pendingIsolateAck  = make(map[string]time.Time)
-	lastNotifiedIsoAt  = make(map[string]time.Time)
-	belowRecoverySince = make(map[string]time.Time)
-	activeAnomalyKeys  = make(map[string]string)
-	knownIsolatedState = make(map[string]bool)
-	failedIsolateAt    = make(map[string]time.Time)
+	tgStateMu           sync.Mutex
+	checkTrafficGuardMu sync.Mutex
+	cutoffStreaks       = make(map[string]int)
+	cutoffPendingUntil  = make(map[string]time.Time)
+	pendingIsolateAck   = make(map[string]time.Time)
+	lastNotifiedIsoAt   = make(map[string]time.Time)
+	belowRecoverySince  = make(map[string]time.Time)
+	activeAnomalyKeys   = make(map[string]string)
+	knownIsolatedState  = make(map[string]bool)
+	failedIsolateAt     = make(map[string]time.Time)
 
 	// Injectable dependencies for deterministic unit testing.
 	sendNotificationFn = messageSender.SendNotification
@@ -603,6 +604,11 @@ func postCutoffWebhook(targetURL string, payload map[string]any) {
 // CheckTrafficGuard evaluates monthly quotas, rolling 10m/1h/24h traffic anomalies,
 // sustained egress/ingress rates, month-end projections, and automatic kernel cutoffs.
 func CheckTrafficGuard() {
+	if !checkTrafficGuardMu.TryLock() {
+		return
+	}
+	defer checkTrafficGuardMu.Unlock()
+
 	now := nowFn()
 	reports := getReportsFn()
 	if len(reports) == 0 {

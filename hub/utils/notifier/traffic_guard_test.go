@@ -503,3 +503,59 @@ func TestNoDuplicateNotificationOnReportBeforeResultAndSSRFWebhook(t *testing.T)
 		t.Fatal("SSRF protection should block loopback cutoff webhook URL")
 	}
 }
+
+func TestCheckTrafficGuardSkipsOverlappingRun(t *testing.T) {
+	now := time.Date(2026, 12, 13, 6, 0, 0, 0, time.UTC)
+	resetTrafficGuardTestHooks(t, &now)
+
+	var mu sync.Mutex
+	reportCalls := 0
+	enteredClients := make(chan struct{})
+	releaseClients := make(chan struct{})
+	signalOnce := sync.Once{}
+
+	getReportsFn = func() map[string]*v2.Report {
+		mu.Lock()
+		reportCalls++
+		mu.Unlock()
+		return map[string]*v2.Report{
+			"node-overlap": {UUID: "node-overlap", UpdatedAt: now},
+		}
+	}
+	getClientsFn = func() ([]models.Client, error) {
+		signalOnce.Do(func() { close(enteredClients) })
+		<-releaseClients
+		return nil, nil
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		CheckTrafficGuard()
+	}()
+
+	<-enteredClients
+	// Second concurrent tick must return immediately via TryLock without invoking hooks again.
+	CheckTrafficGuard()
+
+	mu.Lock()
+	duringLockCalls := reportCalls
+	mu.Unlock()
+	if duringLockCalls != 1 {
+		close(releaseClients)
+		<-done
+		t.Fatalf("expected overlapping CheckTrafficGuard call to skip via TryLock, got reportCalls=%d", duringLockCalls)
+	}
+
+	close(releaseClients)
+	<-done
+
+	// Lock must be released after first run returns.
+	CheckTrafficGuard()
+	mu.Lock()
+	afterReleaseCalls := reportCalls
+	mu.Unlock()
+	if afterReleaseCalls != 2 {
+		t.Fatalf("expected next CheckTrafficGuard call after completion to run, got reportCalls=%d", afterReleaseCalls)
+	}
+}

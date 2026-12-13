@@ -2,7 +2,9 @@ package netguard
 
 import (
 	"context"
+	"encoding/json"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -481,4 +483,104 @@ func TestRefreshQuarantineRulesSkipsUnchangedAndReappliesOnChange(t *testing.T) 
 	if fw.applyCount != 2 {
 		t.Fatalf("expected changed Hub IP to trigger quarantine reload, got applyCount=%d", fw.applyCount)
 	}
+}
+
+func TestEvaluateTickReconcilesExternalRelease(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 13, 8, 0, 0, 0, time.UTC)
+	fw := &fakeFirewall{available: true, backend: BackendNft}
+	stateFile := filepath.Join(dir, "state.json")
+
+	mgr, err := NewManager(InitConfig{
+		Enabled:     true,
+		StateFile:   stateFile,
+		EndpointURL: "https://vps.mangoqwq.com",
+		SSHPorts:    []int{22},
+	}, fw)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	mgr.nowFn = func() time.Time { return now }
+	mgr.resolveHostFn = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("104.208.65.233")}, nil
+	}
+	mgr.readResolvFn = func() ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("1.1.1.1")}, nil
+	}
+
+	var resMu sync.Mutex
+	var results []v2.NetGuardResultParams
+	mgr.SetOnResultCallback(func(res v2.NetGuardResultParams) {
+		resMu.Lock()
+		results = append(results, res)
+		resMu.Unlock()
+	})
+
+	// Case 1: External CLI release removes firewall rules and writes Reason to stateFile.
+	if err := mgr.Isolate(v2.NetGuardControlParams{
+		Action: ActionIsolate,
+		Mode:   ModeQuarantine,
+		Reason: "burst",
+	}, TriggerHubManual); err != nil {
+		t.Fatalf("Isolate 1: %v", err)
+	}
+	fw.mu.Lock()
+	fw.isolated = false
+	fw.mu.Unlock()
+	diskRaw, err := json.Marshal(PersistedState{
+		Isolated: false,
+		Reason:   "manual local CLI release",
+	})
+	if err != nil {
+		t.Fatalf("Marshal disk state: %v", err)
+	}
+	if err := os.WriteFile(stateFile, diskRaw, 0o600); err != nil {
+		t.Fatalf("WriteFile stateFile: %v", err)
+	}
+
+	now = now.Add(65 * time.Second) // also past dnsRefreshEvery; reconcile must run before DNS refresh
+	mgr.evaluateTick()
+
+	snap := mgr.Snapshot()
+	if snap.Isolated || snap.Reason != "manual local CLI release" {
+		t.Fatalf("expected reconciled CLI release in memory, got %+v", snap)
+	}
+	if fw.applyCount != 1 {
+		t.Fatalf("expected no quarantine re-apply on DNS refresh after external release, got applyCount=%d", fw.applyCount)
+	}
+	resMu.Lock()
+	if len(results) != 1 || results[0].Action != ActionRelease || !results[0].Success {
+		resMu.Unlock()
+		t.Fatalf("expected 1 ActionRelease callback, got %+v", results)
+	}
+	resMu.Unlock()
+
+	// Case 2: Raw firewall removal (e.g., nft delete table) without touching stateFile.
+	if err := mgr.Isolate(v2.NetGuardControlParams{
+		Action: ActionIsolate,
+		Mode:   ModeQuarantine,
+		Reason: "quota",
+	}, TriggerHubAuto); err != nil {
+		t.Fatalf("Isolate 2: %v", err)
+	}
+	fw.mu.Lock()
+	fw.isolated = false
+	fw.mu.Unlock()
+
+	now = now.Add(65 * time.Second)
+	mgr.evaluateTick()
+
+	snap = mgr.Snapshot()
+	if snap.Isolated || snap.Reason != "released externally (firewall rules removed)" {
+		t.Fatalf("expected reconciled raw firewall release, got %+v", snap)
+	}
+	if fw.applyCount != 2 {
+		t.Fatalf("expected no quarantine re-apply after raw release, got applyCount=%d", fw.applyCount)
+	}
+	resMu.Lock()
+	if len(results) != 2 || results[1].Action != ActionRelease || !results[1].Success {
+		resMu.Unlock()
+		t.Fatalf("expected 2nd ActionRelease callback, got %+v", results)
+	}
+	resMu.Unlock()
 }

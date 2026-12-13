@@ -562,6 +562,15 @@ func (m *Manager) Release(reason string) error {
 		return relErr
 	}
 
+	if err := m.clearIsolationLocked(reason); err != nil {
+		log.Printf("[netguard] warning: failed to save state after release: %v", err)
+	}
+	log.Printf("[netguard] RELEASED reason=%q", m.state.Reason)
+	_ = now
+	return nil
+}
+
+func (m *Manager) clearIsolationLocked(reason string) error {
 	m.state.Isolated = false
 	m.state.Mode = ""
 	m.state.Reason = strings.TrimSpace(reason)
@@ -571,12 +580,36 @@ func (m *Manager) Release(reason string) error {
 	m.state.LastError = ""
 	m.lastAppliedSpec = nil
 	m.breachStreak = 0
-	if err := m.saveStateLocked(); err != nil {
-		log.Printf("[netguard] warning: failed to save state after release: %v", err)
+	return m.saveStateLocked()
+}
+
+func (m *Manager) reconcileExternalRelease(observedIsoAt *time.Time) bool {
+	diskReason := ""
+	if data, err := os.ReadFile(m.stateFile); err == nil && len(data) > 0 {
+		var diskState PersistedState
+		if json.Unmarshal(data, &diskState) == nil && !diskState.Isolated {
+			diskReason = strings.TrimSpace(diskState.Reason)
+		}
 	}
-	log.Printf("[netguard] RELEASED reason=%q", m.state.Reason)
-	_ = now
-	return nil
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.state.Isolated {
+		return false
+	}
+	if observedIsoAt != nil && m.state.IsolatedAt != nil && !m.state.IsolatedAt.Equal(*observedIsoAt) {
+		return false
+	}
+
+	reason := "released externally (firewall rules removed)"
+	if diskReason != "" {
+		reason = diskReason
+	}
+	if err := m.clearIsolationLocked(reason); err != nil {
+		log.Printf("[netguard] warning: failed to save state after external release reconcile: %v", err)
+	}
+	log.Printf("[netguard] reconciled external firewall release reason=%q", m.state.Reason)
+	return true
 }
 
 // evaluateTick runs on each 15s tick (and can be called directly in tests).
@@ -610,6 +643,26 @@ func (m *Manager) evaluateTick() {
 			onResult(res)
 		}
 		return
+	}
+
+	if state.Isolated && fw != nil && fw.Available() {
+		ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
+		active, err := fw.IsActive(ctx)
+		cancel()
+		if err == nil && !active {
+			if m.reconcileExternalRelease(state.IsolatedAt) {
+				if onResult != nil {
+					onResult(v2.NetGuardResultParams{
+						RequestID: fmt.Sprintf("external-release-%d", now.UnixNano()),
+						Action:    ActionRelease,
+						Success:   true,
+						State:     m.Snapshot(),
+						Timestamp: now,
+					})
+				}
+				return
+			}
+		}
 	}
 
 	if needDNSRefresh && fw != nil && fw.Available() {
