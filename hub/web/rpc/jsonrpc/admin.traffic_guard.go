@@ -15,7 +15,9 @@ import (
 	"github.com/dengyie/mangohub/hub/database/clients"
 	"github.com/dengyie/mangohub/hub/database/models"
 	"github.com/dengyie/mangohub/hub/database/trafficguard"
+	"github.com/dengyie/mangohub/hub/internal/config"
 	"github.com/dengyie/mangohub/hub/pkg/rpc"
+	"github.com/dengyie/mangohub/hub/utils/messageSender/outboundhttp"
 	"github.com/dengyie/mangohub/hub/utils/notifier"
 	agent_runtime "github.com/dengyie/mangohub/hub/web/agent"
 	v2 "github.com/dengyie/mangohub/protocol/v2"
@@ -357,8 +359,13 @@ func adminUpsertTrafficGuardPolicy(ctx context.Context, req *rpc.JsonRpcRequest)
 		uStr := strings.TrimSpace(*in.CutoffWebhookURL)
 		if uStr != "" {
 			u, err := url.Parse(uStr)
-			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
-				return nil, rpc.MakeError(rpc.InvalidParams, "cutoff_webhook_url must be a valid http/https URL", nil)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
+				return nil, rpc.MakeError(rpc.InvalidParams, "cutoff_webhook_url must be a valid http/https URL without userinfo", nil)
+			}
+			if ssrfOn, err := config.GetAs[bool](config.SSRFProtectionEnabledKey, false); err == nil && ssrfOn {
+				if err := outboundhttp.ValidatePublicHTTPURL(uStr); err != nil {
+					return nil, rpc.MakeError(rpc.InvalidParams, "cutoff_webhook_url blocked by SSRF policy: "+err.Error(), nil)
+				}
 			}
 		}
 		base.CutoffWebhookURL = uStr
@@ -382,6 +389,11 @@ func adminDeleteTrafficGuardPolicy(ctx context.Context, req *rpc.JsonRpcRequest)
 	}
 	if err := req.BindParams(&params); err != nil || strings.TrimSpace(params.UUID) == "" {
 		return nil, rpc.MakeError(rpc.InvalidParams, "uuid is required", nil)
+	}
+	if existing, err := trafficguard.GetPolicy(params.UUID); err != nil {
+		return nil, rpc.MakeError(rpc.InternalError, "Failed to query traffic guard policy: "+err.Error(), nil)
+	} else if existing != nil && existing.Isolated {
+		return nil, rpc.MakeError(rpc.InvalidParams, "cannot delete policy while node is isolated; release isolation first", nil)
 	}
 	if err := trafficguard.DeletePolicy(params.UUID); err != nil {
 		return nil, rpc.MakeError(rpc.InternalError, "Failed to delete traffic guard policy: "+err.Error(), nil)
@@ -502,14 +514,51 @@ func adminListTrafficGuardEvents(_ context.Context, req *rpc.JsonRpcRequest) (an
 	var params struct {
 		UUID     string `json:"uuid"`
 		Severity string `json:"severity"`
-		Limit    int    `json:"limit"`
+		Limit    any    `json:"limit"`
 	}
-	_ = req.BindParams(&params)
-	events, err := trafficguard.ListEvents(strings.TrimSpace(params.UUID), strings.TrimSpace(params.Severity), params.Limit)
+	if req.Params != nil {
+		if err := req.BindParams(&params); err != nil {
+			return nil, rpc.MakeError(rpc.InvalidParams, "Invalid params: "+err.Error(), nil)
+		}
+	}
+	limit := 0
+	if params.Limit != nil {
+		parsedLimit, err := parseOptionalPositiveInt(params.Limit)
+		if err != nil {
+			return nil, rpc.MakeError(rpc.InvalidParams, "invalid limit: "+err.Error(), nil)
+		}
+		limit = parsedLimit
+	}
+	events, err := trafficguard.ListEvents(strings.TrimSpace(params.UUID), strings.TrimSpace(params.Severity), limit)
 	if err != nil {
 		return nil, rpc.MakeError(rpc.InternalError, "Failed to list traffic guard events: "+err.Error(), nil)
 	}
 	return events, nil
+}
+
+func parseOptionalPositiveInt(raw any) (int, error) {
+	switch v := raw.(type) {
+	case int:
+		return v, nil
+	case int64:
+		return int(v), nil
+	case float64:
+		if v != float64(int(v)) {
+			return 0, fmt.Errorf("expected integer")
+		}
+		return int(v), nil
+	case json.Number:
+		n, err := v.Int64()
+		return int(n), err
+	case string:
+		s := strings.TrimSpace(v)
+		if s == "" {
+			return 0, nil
+		}
+		return strconv.Atoi(s)
+	default:
+		return 0, fmt.Errorf("unexpected type %T", raw)
+	}
 }
 
 func parseAndValidateSSHPortsAny(raw any) ([]int, error) {

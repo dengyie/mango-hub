@@ -1,8 +1,12 @@
 package notifier
 
 import (
+	"context"
 	"testing"
 	"time"
+
+	"github.com/dengyie/mangohub/hub/internal/metricstore"
+	"github.com/dengyie/mangohub/hub/pkg/metric"
 )
 
 func TestTrafficWindowRollingSumsAndGlitchGuard(t *testing.T) {
@@ -83,5 +87,61 @@ func TestTrafficWindowSustainedExceedsMinuteBoundaryAndBurstRejection(t *testing
 	okBurst, _ := tr.SustainedExceeds("burst", start.Add(4*time.Minute+30*time.Second), "up", 25<<20, 5)
 	if okBurst {
 		t.Fatal("single-minute spike should not spoof 5-minute sustained rate")
+	}
+}
+
+func TestTrafficWindowSeedFromStore(t *testing.T) {
+	ctx := context.Background()
+	policy := metric.RollupPolicy{
+		RawRetention: time.Minute,
+		Tiers: []metric.RollupTier{
+			{Interval: time.Minute, Retention: 48 * time.Hour},
+			{Interval: 5 * time.Minute, Retention: 7 * 24 * time.Hour},
+		},
+		Compression: 30,
+	}
+	s, err := metric.Open(ctx, metric.SQLite(":memory:", metric.WithRollupPolicy(policy)))
+	if err != nil {
+		t.Fatalf("open memory metric store: %v", err)
+	}
+	defer s.Close()
+
+	for _, name := range []string{metricstore.MetricTrafficUp, metricstore.MetricTrafficDown} {
+		if err := s.CreateMetric(ctx, metric.Definition{
+			Name:          name,
+			Type:          metric.TypeGauge,
+			Unit:          "bytes",
+			RetentionDays: 30,
+		}); err != nil {
+			t.Fatalf("create metric %s: %v", name, err)
+		}
+	}
+
+	now := time.Now().UTC().Truncate(time.Minute)
+	// Write points 3 hours ago (24h only) and 20 minutes ago (1h + 24h)
+	points := []metric.Point{
+		{MetricName: metricstore.MetricTrafficUp, EntityID: "n-seed", Timestamp: now.Add(-3 * time.Hour), Value: float64(10 << 30)},
+		{MetricName: metricstore.MetricTrafficDown, EntityID: "n-seed", Timestamp: now.Add(-3 * time.Hour), Value: float64(2 << 30)},
+		{MetricName: metricstore.MetricTrafficUp, EntityID: "n-seed", Timestamp: now.Add(-20 * time.Minute), Value: float64(5 << 30)},
+		{MetricName: metricstore.MetricTrafficDown, EntityID: "n-seed", Timestamp: now.Add(-20 * time.Minute), Value: float64(1 << 30)},
+	}
+	if err := s.WriteBatch(ctx, points); err != nil {
+		t.Fatalf("WriteBatch: %v", err)
+	}
+	if _, err := s.Compact(ctx, now); err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+
+	tr := NewTrafficWindowTracker()
+	if err := tr.SeedFromStore(ctx, s); err != nil {
+		t.Fatalf("SeedFromStore: %v", err)
+	}
+
+	st := tr.Stats("n-seed", now)
+	if st.Up1h != 5<<30 || st.Down1h != 1<<30 {
+		t.Fatalf("expected 1h=(5GiB, 1GiB), got (%d, %d)", st.Up1h, st.Down1h)
+	}
+	if st.Up24h != 15<<30 || st.Down24h != 3<<30 {
+		t.Fatalf("expected 24h=(15GiB, 3GiB), got (%d, %d)", st.Up24h, st.Down24h)
 	}
 }

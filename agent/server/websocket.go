@@ -68,7 +68,7 @@ var readDrainGrace = 500 * time.Millisecond
 
 func EstablishWebSocketConnection() {
 	netguard.SetOnResultCallback(func(res v2.NetGuardResultParams) {
-		reportNetGuardResult(getActiveWSConn(), res)
+		go reportNetGuardResult(getActiveWSConn(), res)
 	})
 	var conn *ws.SafeConn
 	defer func() {

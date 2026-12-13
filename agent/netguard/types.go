@@ -59,6 +59,7 @@ type InitConfig struct {
 	AllowEndpoints []string
 	LocalHourlyGiB float64
 	LocalDailyGiB  float64
+	NowFn          func() time.Time
 }
 
 // PersistedState 落盘保存当前隔离态与本地兜底策略，重启后可自动对齐内核防火墙。

@@ -295,7 +295,11 @@ func (t *TrafficWindowTracker) Clear() {
 // SeedFromMetricStore backfills up to 24h of traffic.up and traffic.down from metricstore
 // so Hub restarts do not lose rolling 1h/24h traffic awareness.
 func (t *TrafficWindowTracker) SeedFromMetricStore(ctx context.Context) error {
-	s := metricstore.GetStore()
+	return t.SeedFromStore(ctx, metricstore.GetStore())
+}
+
+// SeedFromStore backfills up to 24h of traffic.up and traffic.down from a given metric.Store.
+func (t *TrafficWindowTracker) SeedFromStore(ctx context.Context, s *metric.Store) error {
 	if s == nil {
 		return nil
 	}

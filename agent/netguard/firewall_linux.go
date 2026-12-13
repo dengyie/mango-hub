@@ -33,13 +33,12 @@ func (execCmdRunner) Run(ctx context.Context, stdin string, name string, args ..
 }
 
 type linuxFirewall struct {
-	backend       string
-	nftBin        string
-	iptablesBin   string
-	ip6tablesBin  string
-	hasPrivilege  bool
-	runner        cmdRunner
-	lastKernelErr string
+	backend      string
+	nftBin       string
+	iptablesBin  string
+	ip6tablesBin string
+	hasPrivilege bool
+	runner       cmdRunner
 }
 
 func newDefaultFirewall() FirewallBackend {

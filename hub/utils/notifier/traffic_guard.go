@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -24,6 +25,7 @@ import (
 	"github.com/dengyie/mangohub/hub/utils/messageSender/outboundhttp"
 	agent_runtime "github.com/dengyie/mangohub/hub/web/agent"
 	v2 "github.com/dengyie/mangohub/protocol/v2"
+	"gorm.io/gorm"
 )
 
 // TrafficGuardGlobalConfig holds fleet-wide default thresholds used when a node lacks a custom policy.
@@ -50,6 +52,8 @@ var (
 	tgStateMu          sync.Mutex
 	cutoffStreaks      = make(map[string]int)
 	cutoffPendingUntil = make(map[string]time.Time)
+	pendingIsolateAck  = make(map[string]time.Time)
+	lastNotifiedIsoAt  = make(map[string]time.Time)
 	belowRecoverySince = make(map[string]time.Time)
 	activeAnomalyKeys  = make(map[string]string)
 	knownIsolatedState = make(map[string]bool)
@@ -72,6 +76,8 @@ var (
 	nowFn              = func() time.Time { return time.Now().UTC() }
 	dispatchControlFn  = DispatchNetGuardControl
 	webhookHTTPClient  = outboundhttp.NewClient(15 * time.Second)
+	ssrfWebhookClient  = outboundhttp.NewSSRFProtectedClient(15 * time.Second)
+	ssrfProtectedFn    = isWebhookSSRFProtected
 	postWebhookFn      = postCutoffWebhook
 )
 
@@ -92,6 +98,8 @@ func DeleteTrafficTracker(uuid string) {
 	tgStateMu.Lock()
 	delete(cutoffStreaks, uuid)
 	delete(cutoffPendingUntil, uuid)
+	delete(pendingIsolateAck, uuid)
+	delete(lastNotifiedIsoAt, uuid)
 	delete(belowRecoverySince, uuid)
 	delete(activeAnomalyKeys, uuid)
 	delete(knownIsolatedState, uuid)
@@ -239,11 +247,15 @@ func ObserveClientReport(report v2.Report) {
 	}
 
 	ng := report.NetGuard
+	now := nowFn()
 	tgStateMu.Lock()
 	prevKnown, hasKnown := knownIsolatedState[report.UUID]
 	knownIsolatedState[report.UUID] = ng.Isolated
+	pendingAckUntil := pendingIsolateAck[report.UUID]
 	if !ng.Isolated {
 		delete(cutoffPendingUntil, report.UUID)
+		delete(pendingIsolateAck, report.UUID)
+		delete(lastNotifiedIsoAt, report.UUID)
 	}
 	tgStateMu.Unlock()
 
@@ -255,7 +267,18 @@ func ObserveClientReport(report v2.Report) {
 				if err := updateIsolationFn(report.UUID, ng.Isolated, ng.Mode, ng.Reason, ng.IsolatedAt, ng.AutoReleaseAt); err != nil {
 					logger.Warnf("traffic-guard", "failed to reconcile isolation state for %s: %v", report.UUID, err)
 				}
-				if ng.Isolated {
+				// If Hub just dispatched an isolate command and the NetGuardResult RPC is still in flight,
+				// reconcile DB silently here and let HandleNetGuardResult emit the single authoritative notification.
+				hubAckPending := ng.TriggeredBy != "agent_local" && !pendingAckUntil.IsZero() && now.Before(pendingAckUntil)
+				if ng.Isolated && !hubAckPending {
+					isoStamp := now
+					if ng.IsolatedAt != nil {
+						isoStamp = ng.IsolatedAt.UTC()
+					}
+					tgStateMu.Lock()
+					lastNotifiedIsoAt[report.UUID] = isoStamp
+					tgStateMu.Unlock()
+
 					clientObj := models.Client{UUID: report.UUID, Name: report.UUID}
 					if c, err := getClientFn(report.UUID); err == nil {
 						clientObj = c
@@ -277,7 +300,7 @@ func ObserveClientReport(report v2.Report) {
 					_ = sendNotificationFn(models.EventMessage{
 						Event:   messageevent.TrafficIsolated,
 						Clients: []models.Client{clientObj},
-						Time:    nowFn(),
+						Time:    now,
 						Emoji:   "🚨",
 						Message: msg,
 					})
@@ -297,6 +320,11 @@ func HandleNetGuardResult(uuid string, params v2.NetGuardResultParams) {
 	tgStateMu.Lock()
 	knownIsolatedState[uuid] = params.State.Isolated
 	delete(cutoffPendingUntil, uuid)
+	delete(pendingIsolateAck, uuid)
+	prevNotifiedAt := lastNotifiedIsoAt[uuid]
+	if !params.State.Isolated {
+		delete(lastNotifiedIsoAt, uuid)
+	}
 	tgStateMu.Unlock()
 
 	clientObj := models.Client{UUID: uuid, Name: uuid}
@@ -334,6 +362,21 @@ func HandleNetGuardResult(uuid string, params v2.NetGuardResultParams) {
 			emoji = "🚨"
 			msg = fmt.Sprintf("🚨 [TRAFFIC KILL-SWITCH] %s network ISOLATED (%s/%s, backend=%s): %s",
 				clientDisplayName(clientObj), params.State.Mode, params.State.TriggeredBy, params.State.Backend, params.State.Reason)
+			sameIsolation := !prevNotifiedAt.IsZero() &&
+				((params.State.IsolatedAt != nil && prevNotifiedAt.Equal(params.State.IsolatedAt.UTC())) ||
+					now.Sub(prevNotifiedAt) < pendingCutoffGrace)
+			if sameIsolation {
+				msg = ""
+				notifyEvent = ""
+			} else {
+				isoStamp := now
+				if params.State.IsolatedAt != nil {
+					isoStamp = params.State.IsolatedAt.UTC()
+				}
+				tgStateMu.Lock()
+				lastNotifiedIsoAt[uuid] = isoStamp
+				tgStateMu.Unlock()
+			}
 		} else {
 			evType = "isolate_failed"
 			severity = "critical"
@@ -465,6 +508,11 @@ func DispatchNetGuardControl(uuid string, params v2.NetGuardControlParams, actor
 	}
 
 	dispatched := dispatchEventFn(uuid, v2.MethodAgentNetGuardControl, params)
+	if dispatched && params.Action == "isolate" {
+		tgStateMu.Lock()
+		pendingIsolateAck[uuid] = nowFn().Add(pendingCutoffGrace)
+		tgStateMu.Unlock()
+	}
 	evType := "isolate_requested"
 	sev := "critical"
 	if params.Action == "release" {
@@ -509,10 +557,30 @@ func DispatchNetGuardControl(uuid string, params v2.NetGuardControlParams, actor
 	return true, nil
 }
 
+func isWebhookSSRFProtected() bool {
+	enabled, err := config.GetAs[bool](config.SSRFProtectionEnabledKey)
+	if err == nil {
+		return enabled
+	}
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false
+	}
+	// Fail closed on unexpected database errors.
+	return true
+}
+
 func postCutoffWebhook(targetURL string, payload map[string]any) {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return
+	}
+	client := webhookHTTPClient
+	if ssrfProtectedFn() {
+		if err := outboundhttp.ValidatePublicHTTPURL(targetURL); err != nil {
+			logger.Warnf("traffic-guard", "cutoff webhook blocked by SSRF policy: %v", err)
+			return
+		}
+		client = ssrfWebhookClient
 	}
 	req, err := http.NewRequest(http.MethodPost, targetURL, bytes.NewReader(raw))
 	if err != nil {
@@ -520,7 +588,7 @@ func postCutoffWebhook(targetURL string, payload map[string]any) {
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := webhookHTTPClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		logger.Warnf("traffic-guard", "cutoff webhook POST failed: %v", err)
 		return

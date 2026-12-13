@@ -249,13 +249,13 @@ func TestManagerIsolateReleasePersistenceAndAutoRelease(t *testing.T) {
 		SSHPorts:       []int{22},
 		AllowCIDRs:     []string{"10.144.144.0/24"},
 		AllowEndpoints: []string{"tcp:104.208.65.233:11010"},
+		NowFn:          func() time.Time { return now },
 	}
 
 	mgr, err := NewManager(cfg, fw)
 	if err != nil {
 		t.Fatalf("NewManager failed: %v", err)
 	}
-	mgr.nowFn = func() time.Time { return now }
 	mgr.resolveHostFn = func(context.Context, string) ([]netip.Addr, error) {
 		return []netip.Addr{netip.MustParseAddr("104.208.65.233")}, nil
 	}
@@ -281,11 +281,11 @@ func TestManagerIsolateReleasePersistenceAndAutoRelease(t *testing.T) {
 
 	// Simulate restart: new Manager loads persisted state and re-applies kernel firewall.
 	fw2 := &fakeFirewall{available: true, backend: BackendNft}
+	now = now.Add(5 * time.Minute)
 	mgr2, err := NewManager(cfg, fw2)
 	if err != nil {
 		t.Fatalf("NewManager restart failed: %v", err)
 	}
-	mgr2.nowFn = func() time.Time { return now.Add(5 * time.Minute) }
 	if !fw2.isolated || fw2.applyCount != 1 {
 		t.Fatalf("expected restart reconcile to re-apply isolation, got isolated=%v applyCount=%d", fw2.isolated, fw2.applyCount)
 	}
@@ -295,8 +295,7 @@ func TestManagerIsolateReleasePersistenceAndAutoRelease(t *testing.T) {
 	mgr2.SetOnResultCallback(func(p v2.NetGuardResultParams) {
 		results = append(results, p)
 	})
-	now = now.Add(11 * time.Minute)
-	mgr2.nowFn = func() time.Time { return now }
+	now = now.Add(6 * time.Minute)
 	mgr2.evaluateTick()
 
 	if fw2.isolated || fw2.releaseCount != 1 {
@@ -431,5 +430,55 @@ func TestHandleSyncPreservesLocalPolicyAndSustainedMinuteBoundary(t *testing.T) 
 	ok, rate := win.SustainedExceeds(now.Add(5*time.Minute+2*time.Second), "up", 25<<20, 5)
 	if !ok || rate < 25<<20 {
 		t.Fatalf("expected agent SustainedExceeds=true at :02 boundary, got ok=%v rate=%d", ok, rate)
+	}
+}
+
+func TestRefreshQuarantineRulesSkipsUnchangedAndReappliesOnChange(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 13, 7, 0, 0, 0, time.UTC)
+	fw := &fakeFirewall{available: true, backend: BackendNft}
+
+	curHubIP := netip.MustParseAddr("104.208.65.233")
+	mgr, err := NewManager(InitConfig{
+		Enabled:     true,
+		StateFile:   filepath.Join(dir, "state.json"),
+		EndpointURL: "https://vps.mangoqwq.com",
+		SSHPorts:    []int{22},
+	}, fw)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	mgr.nowFn = func() time.Time { return now }
+	mgr.resolveHostFn = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{curHubIP}, nil
+	}
+	mgr.readResolvFn = func() ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("1.1.1.1")}, nil
+	}
+
+	if err := mgr.Isolate(v2.NetGuardControlParams{
+		Action: ActionIsolate,
+		Mode:   ModeQuarantine,
+		Reason: "burst",
+	}, TriggerHubManual); err != nil {
+		t.Fatalf("Isolate: %v", err)
+	}
+	if fw.applyCount != 1 {
+		t.Fatalf("expected initial applyCount=1, got %d", fw.applyCount)
+	}
+
+	// Advance past dnsRefreshEvery (60s) with identical resolved IP and DNS: must NOT reload firewall!
+	now = now.Add(65 * time.Second)
+	mgr.evaluateTick()
+	if fw.applyCount != 1 {
+		t.Fatalf("expected unchanged quarantine spec to skip firewall reload, got applyCount=%d", fw.applyCount)
+	}
+
+	// Now Hub CDN IP changes: next refresh must re-apply quarantine rules.
+	curHubIP = netip.MustParseAddr("104.208.65.234")
+	now = now.Add(65 * time.Second)
+	mgr.evaluateTick()
+	if fw.applyCount != 2 {
+		t.Fatalf("expected changed Hub IP to trigger quarantine reload, got applyCount=%d", fw.applyCount)
 	}
 }

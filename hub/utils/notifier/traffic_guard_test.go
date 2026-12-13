@@ -36,12 +36,15 @@ func resetTrafficGuardTestHooks(t *testing.T, nowPtr *time.Time) (
 	origRecord := recordTGEventFn
 	origNow := nowFn
 	origCtrl := dispatchControlFn
+	origSSRF := ssrfProtectedFn
 	origWebhook := postWebhookFn
 
 	defaultTrafficWindow.Clear()
 	tgStateMu.Lock()
 	cutoffStreaks = make(map[string]int)
 	cutoffPendingUntil = make(map[string]time.Time)
+	pendingIsolateAck = make(map[string]time.Time)
+	lastNotifiedIsoAt = make(map[string]time.Time)
 	belowRecoverySince = make(map[string]time.Time)
 	activeAnomalyKeys = make(map[string]string)
 	knownIsolatedState = make(map[string]bool)
@@ -164,6 +167,7 @@ func resetTrafficGuardTestHooks(t *testing.T, nowPtr *time.Time) (
 		recordTGEventFn = origRecord
 		nowFn = origNow
 		dispatchControlFn = origCtrl
+		ssrfProtectedFn = origSSRF
 		postWebhookFn = origWebhook
 	})
 
@@ -414,5 +418,88 @@ func TestObserveClientReportReconcilesAgentLocalIsolation(t *testing.T) {
 	}
 	if len(*msgs) != 1 || (*msgs)[0].Event != messageevent.TrafficIsolated {
 		t.Fatalf("expected TrafficIsolated notification, got %+v", *msgs)
+	}
+}
+
+func TestNoDuplicateNotificationOnReportBeforeResultAndSSRFWebhook(t *testing.T) {
+	now := time.Date(2026, 12, 13, 5, 0, 0, 0, time.UTC)
+	msgs, evs, _, policies := resetTrafficGuardTestHooks(t, &now)
+
+	node := models.Client{UUID: "node-dedup", Name: "DedupNode", NetGuardAvailable: true}
+	getClientFn = func(uuid string) (models.Client, error) { return node, nil }
+	getGlobalConfigFn = func() TrafficGuardGlobalConfig { return TrafficGuardGlobalConfig{Enabled: true, CooldownMinutes: 30} }
+	dispatchEventFn = func(uuid, method string, params any) bool { return true }
+
+	if _, err := DispatchNetGuardControl(node.UUID, v2.NetGuardControlParams{
+		Action:      "isolate",
+		Mode:        "quarantine",
+		Reason:      "burst",
+		TriggeredBy: "hub_auto",
+	}, "hub_auto"); err != nil {
+		t.Fatalf("DispatchNetGuardControl: %v", err)
+	}
+
+	// Report arrives BEFORE NetGuardResult RPC: must update DB silently without duplicate TrafficIsolated alert.
+	isoAt := now
+	ObserveClientReport(v2.Report{
+		UUID:      node.UUID,
+		UpdatedAt: now.Add(time.Second),
+		NetGuard: &v2.NetGuardReport{
+			Available:   true,
+			Backend:     "nft",
+			Isolated:    true,
+			Mode:        "quarantine",
+			Reason:      "burst",
+			TriggeredBy: "hub_auto",
+			IsolatedAt:  &isoAt,
+		},
+	})
+	if policies[node.UUID] == nil || !policies[node.UUID].Isolated {
+		t.Fatalf("expected DB reconciled to isolated=true, got %+v", policies[node.UUID])
+	}
+	if len(*msgs) != 0 {
+		t.Fatalf("expected 0 notifications while NetGuardResult ack is pending, got %+v", *msgs)
+	}
+
+	// Now NetGuardResult arrives and emits the single authoritative isolate_succeeded event & TrafficIsolated alert.
+	HandleNetGuardResult(node.UUID, v2.NetGuardResultParams{
+		RequestID: "req-dedup",
+		Action:    "isolate",
+		Success:   true,
+		State: v2.NetGuardReport{
+			Available:   true,
+			Backend:     "nft",
+			Isolated:    true,
+			Mode:        "quarantine",
+			Reason:      "burst",
+			TriggeredBy: "hub_auto",
+			IsolatedAt:  &isoAt,
+		},
+		Timestamp: now.Add(2 * time.Second),
+	})
+	if len(*msgs) != 1 || (*msgs)[0].Event != messageevent.TrafficIsolated {
+		t.Fatalf("expected exactly 1 TrafficIsolated notification, got %+v", *msgs)
+	}
+	isoCount := 0
+	for _, ev := range *evs {
+		if ev.EventType == "isolate_succeeded" {
+			isoCount++
+		}
+	}
+	if isoCount != 1 {
+		t.Fatalf("expected exactly 1 isolate_succeeded event, got %d", isoCount)
+	}
+
+	// SSRF protection blocks loopback/private webhook targets.
+	hit := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hit = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	ssrfProtectedFn = func() bool { return true }
+	postCutoffWebhook(srv.URL, map[string]any{"event": "test"})
+	if hit {
+		t.Fatal("SSRF protection should block loopback cutoff webhook URL")
 	}
 }

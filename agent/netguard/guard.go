@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,25 +35,26 @@ type FirewallBackend interface {
 }
 
 type Manager struct {
-	mu            sync.Mutex
-	enabled       bool
-	stateFile     string
-	endpointURL   string
-	baseSSHPorts  []int
-	baseCIDRs     []string
-	baseEndpoints []string
-	localPolicy   *v2.NetGuardSyncParams
-	policy        *v2.NetGuardSyncParams
-	state         PersistedState
-	fw            FirewallBackend
-	window        TrafficWindow
-	breachStreak  int
-	lastDNSLookup time.Time
-	cachedHubEPs  []EndpointRule
-	resolveHostFn func(context.Context, string) ([]netip.Addr, error)
-	readResolvFn  func() ([]netip.Addr, error)
-	nowFn         func() time.Time
-	onResult      func(v2.NetGuardResultParams)
+	mu              sync.Mutex
+	enabled         bool
+	stateFile       string
+	endpointURL     string
+	baseSSHPorts    []int
+	baseCIDRs       []string
+	baseEndpoints   []string
+	localPolicy     *v2.NetGuardSyncParams
+	policy          *v2.NetGuardSyncParams
+	state           PersistedState
+	fw              FirewallBackend
+	window          TrafficWindow
+	breachStreak    int
+	lastDNSLookup   time.Time
+	lastAppliedSpec *QuarantineSpec
+	cachedHubEPs    []EndpointRule
+	resolveHostFn   func(context.Context, string) ([]netip.Addr, error)
+	readResolvFn    func() ([]netip.Addr, error)
+	nowFn           func() time.Time
+	onResult        func(v2.NetGuardResultParams)
 
 	loopMu sync.Mutex
 	stopCh chan struct{}
@@ -103,6 +105,10 @@ func NewManager(cfg InitConfig, fw FirewallBackend) (*Manager, error) {
 		}
 	}
 
+	nowFn := cfg.NowFn
+	if nowFn == nil {
+		nowFn = func() time.Time { return time.Now().UTC() }
+	}
 	mgr := &Manager{
 		enabled:       cfg.Enabled,
 		stateFile:     stateFile,
@@ -115,7 +121,7 @@ func NewManager(cfg InitConfig, fw FirewallBackend) (*Manager, error) {
 		fw:            fw,
 		resolveHostFn: defaultLookupNetIP,
 		readResolvFn:  readSystemDNSServers,
-		nowFn:         func() time.Time { return time.Now().UTC() },
+		nowFn:         nowFn,
 	}
 	if cfg.SkipReconcile {
 		if err := mgr.loadStateOnly(); err != nil {
@@ -521,6 +527,11 @@ func (m *Manager) Isolate(params v2.NetGuardControlParams, triggeredBy string) e
 	m.state.AllowEndpoints = allowEndpoints
 	m.state.LastError = ""
 	m.lastDNSLookup = now
+	if mode == ModeQuarantine {
+		m.lastAppliedSpec = cloneQuarantineSpec(&spec)
+	} else {
+		m.lastAppliedSpec = nil
+	}
 	m.breachStreak = 0
 	if err := m.saveStateLocked(); err != nil {
 		log.Printf("[netguard] warning: failed to save state after isolate: %v", err)
@@ -558,6 +569,7 @@ func (m *Manager) Release(reason string) error {
 	m.state.IsolatedAt = nil
 	m.state.AutoReleaseAt = nil
 	m.state.LastError = ""
+	m.lastAppliedSpec = nil
 	m.breachStreak = 0
 	if err := m.saveStateLocked(); err != nil {
 		log.Printf("[netguard] warning: failed to save state after release: %v", err)
@@ -726,7 +738,7 @@ func (m *Manager) refreshQuarantineRules() error {
 	allowEndpoints := append([]string(nil), m.state.AllowEndpoints...)
 	endpointURL := m.endpointURL
 	fw := m.fw
-	m.lastDNSLookup = m.nowFn()
+	prevSpec := cloneQuarantineSpec(m.lastAppliedSpec)
 	m.mu.Unlock()
 
 	prefixes, err := ValidateCIDRs(allowCIDRs)
@@ -744,9 +756,124 @@ func (m *Manager) refreshQuarantineRules() error {
 		AllowPrefixes:  prefixes,
 		AllowEndpoints: epRules,
 	}
+	if prevSpec != nil && quarantineSpecsEqual(*prevSpec, spec) {
+		m.mu.Lock()
+		m.lastDNSLookup = m.nowFn()
+		m.mu.Unlock()
+		return nil
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
 	defer cancel()
-	return fw.ApplyQuarantine(ctx, spec)
+	if err := fw.ApplyQuarantine(ctx, spec); err != nil {
+		return err
+	}
+
+	m.mu.Lock()
+	m.lastDNSLookup = m.nowFn()
+	m.lastAppliedSpec = cloneQuarantineSpec(&spec)
+	m.mu.Unlock()
+	return nil
+}
+
+func cloneQuarantineSpec(s *QuarantineSpec) *QuarantineSpec {
+	if s == nil {
+		return nil
+	}
+	return &QuarantineSpec{
+		SSHPorts:       append([]int(nil), s.SSHPorts...),
+		HubEndpoints:   append([]EndpointRule(nil), s.HubEndpoints...),
+		DNSServers:     append([]netip.Addr(nil), s.DNSServers...),
+		AllowPrefixes:  append([]netip.Prefix(nil), s.AllowPrefixes...),
+		AllowEndpoints: append([]EndpointRule(nil), s.AllowEndpoints...),
+	}
+}
+
+func quarantineSpecsEqual(a, b QuarantineSpec) bool {
+	return intsEqualSorted(a.SSHPorts, b.SSHPorts) &&
+		endpointRulesEqualSorted(a.HubEndpoints, b.HubEndpoints) &&
+		addrsEqualSorted(a.DNSServers, b.DNSServers) &&
+		prefixesEqualSorted(a.AllowPrefixes, b.AllowPrefixes) &&
+		endpointRulesEqualSorted(a.AllowEndpoints, b.AllowEndpoints)
+}
+
+func intsEqualSorted(a, b []int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	sa := append([]int(nil), a...)
+	sb := append([]int(nil), b...)
+	sort.Ints(sa)
+	sort.Ints(sb)
+	for i := range sa {
+		if sa[i] != sb[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func endpointRulesEqualSorted(a, b []EndpointRule) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	key := func(r EndpointRule) string {
+		return r.Proto + "|" + r.IP.Unmap().String() + "|" + strconv.Itoa(int(r.Port))
+	}
+	sa := make([]string, len(a))
+	sb := make([]string, len(b))
+	for i := range a {
+		sa[i] = key(a[i])
+		sb[i] = key(b[i])
+	}
+	sort.Strings(sa)
+	sort.Strings(sb)
+	for i := range sa {
+		if sa[i] != sb[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func addrsEqualSorted(a, b []netip.Addr) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	sa := make([]string, len(a))
+	sb := make([]string, len(b))
+	for i := range a {
+		sa[i] = a[i].Unmap().String()
+		sb[i] = b[i].Unmap().String()
+	}
+	sort.Strings(sa)
+	sort.Strings(sb)
+	for i := range sa {
+		if sa[i] != sb[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func prefixesEqualSorted(a, b []netip.Prefix) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	sa := make([]string, len(a))
+	sb := make([]string, len(b))
+	for i := range a {
+		sa[i] = a[i].Masked().String()
+		sb[i] = b[i].Masked().String()
+	}
+	sort.Strings(sa)
+	sort.Strings(sb)
+	for i := range sa {
+		if sa[i] != sb[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func (m *Manager) loadStateOnly() error {
