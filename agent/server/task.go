@@ -541,7 +541,7 @@ func postV2RPC(payload interface{}) error {
 	}
 	req, err := http.NewRequest("POST", endpoint, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return redactTokenErr(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if compressed {
@@ -550,7 +550,7 @@ func postV2RPC(payload interface{}) error {
 	client := dnsresolver.GetHTTPClientWithPreference(30*time.Second, flags.PreferIPVersion)
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return redactTokenErr(err)
 	}
 	defer resp.Body.Close()
 	respBody, err := io.ReadAll(resp.Body)

@@ -333,7 +333,7 @@ func postV2RequestContext(ctx context.Context, payload []byte) (*v2.Response, er
 	}
 	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return nil, redactTokenErr(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if compressed {
@@ -342,7 +342,7 @@ func postV2RequestContext(ctx context.Context, payload []byte) (*v2.Response, er
 	client := dnsresolver.GetHTTPClientWithPreference(35*time.Second, flags.PreferIPVersion)
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, redactTokenErr(err)
 	}
 	defer resp.Body.Close()
 	bytesBody, err := io.ReadAll(resp.Body)

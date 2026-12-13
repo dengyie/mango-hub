@@ -93,7 +93,7 @@ func tryUploadDataWithProtocol(data map[string]interface{}) error {
 
 	req, err := http.NewRequest("POST", endpoint, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return redactTokenErr(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if compressed {
@@ -104,7 +104,7 @@ func tryUploadDataWithProtocol(data map[string]interface{}) error {
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return redactTokenErr(err)
 	}
 	defer resp.Body.Close()
 

@@ -843,11 +843,14 @@ func postFileResult(result v2.FileResult) {
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
 		if err != nil {
-			log.Printf("failed to create file result request: %v", err)
+			log.Printf("failed to create file result request: %v", redactTokenErr(err))
 			return
 		}
 		req.Header.Set("Content-Type", "application/json")
 		response, err := client.Do(req)
+		if err != nil {
+			err = redactTokenErr(err)
+		}
 		if response != nil {
 			_, _ = io.Copy(io.Discard, response.Body)
 			_ = response.Body.Close()

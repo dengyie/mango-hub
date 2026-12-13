@@ -120,7 +120,7 @@ func sendDownloadStream(args map[string]interface{}) (json.RawMessage, error) {
 	defer releaseFileStreamSlot()
 	request, err := http.NewRequestWithContext(streamContext, http.MethodPost, transferURL, io.NewSectionReader(file, offset, length))
 	if err != nil {
-		return nil, fmt.Errorf("download_stream: create HTTP request: %w", err)
+		return nil, fmt.Errorf("download_stream: create HTTP request: %w", redactTokenErr(err))
 	}
 	request.ContentLength = length
 	request.Header.Set("Content-Type", "application/octet-stream")
@@ -142,7 +142,7 @@ func sendDownloadStream(args map[string]interface{}) (json.RawMessage, error) {
 
 	response, err := fileStreamHTTPClient().Do(request)
 	if err != nil {
-		return nil, fmt.Errorf("download_stream: HTTP request: %w", err)
+		return nil, fmt.Errorf("download_stream: HTTP request: %w", redactTokenErr(err))
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
@@ -180,7 +180,7 @@ func receiveUploadStream(args map[string]interface{}) (json.RawMessage, error) {
 	defer releaseFileStreamSlot()
 	request, err := http.NewRequestWithContext(streamContext, http.MethodPost, transferURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("upload_stream: HTTP request: %w", err)
+		return nil, fmt.Errorf("upload_stream: HTTP request: %w", redactTokenErr(err))
 	}
 	request.ContentLength = 0
 	request.Header.Set("Accept", "application/octet-stream")
@@ -197,7 +197,7 @@ func receiveUploadStream(args map[string]interface{}) (json.RawMessage, error) {
 	request.Header.Set("X-Komari-Transfer-Length", fmt.Sprintf("%d", spec.Expected))
 	response, err := fileStreamHTTPClient().Do(request)
 	if err != nil {
-		return nil, fmt.Errorf("upload_stream: HTTP request: %w", err)
+		return nil, fmt.Errorf("upload_stream: HTTP request: %w", redactTokenErr(err))
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
