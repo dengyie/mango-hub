@@ -178,3 +178,37 @@ func TestStaticHeadReturnsOK(t *testing.T) {
 		t.Fatalf("POST / status = %d, want 404", postRecorder.Code)
 	}
 }
+
+func TestServeStaticDataCacheControl(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	cases := []struct {
+		reqPath  string
+		mimeType string
+		wantCC   string
+	}{
+		{"/_next/static/chunks/26804a093057f5e3.css", "text/css", "public, max-age=31536000, immutable"},
+		{"/assets/about-D4JKo971.css", "text/css", "public, max-age=31536000, immutable"},
+		{"/assets/index-AbCd1234.js", "application/javascript", "public, max-age=31536000, immutable"},
+		{"/assets/logo.png", "image/png", "public, max-age=86400"},
+		{"/assets/apple-touch-icon.png", "image/png", "public, max-age=86400"},
+		{"/assets/pwa-icon.png", "image/png", "public, max-age=86400"},
+		{"/assets/pwa-icon.webp", "image/webp", "public, max-age=86400"},
+		{"/favicon.ico", "image/x-icon", "public, max-age=86400"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.reqPath, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest("GET", tc.reqPath, nil)
+			serveStaticData(c, tc.reqPath, tc.mimeType, []byte("payload"))
+			if rec.Code != 200 {
+				t.Fatalf("status = %d, want 200", rec.Code)
+			}
+			if got := rec.Header().Get("Cache-Control"); got != tc.wantCC {
+				t.Fatalf("Cache-Control(%q) = %q, want %q", tc.reqPath, got, tc.wantCC)
+			}
+		})
+	}
+}

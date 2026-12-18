@@ -22,7 +22,7 @@ const NavBar = () => {
           <Link href="/" className="flex min-w-0 items-center gap-2 hover:opacity-80 transition-all">
             <div className="h-8 w-8 shrink-0 rounded-lg flex items-center justify-center overflow-hidden">
               {/* 品牌 logo：透明 PNG，/assets/logo.png 由品牌资产提供 */}
-              <img src="/assets/logo.png" alt="logo" className="h-8 w-8 object-contain" />
+              <img src="/assets/logo.png?v=20261219" alt="logo" className="h-8 w-8 object-contain" />
             </div>
             <span className="truncate text-lg md:text-2xl font-bold tracking-tight bg-gradient-to-r from-primary to-primary/60 bg-clip-text text-transparent">
               Mango Hub

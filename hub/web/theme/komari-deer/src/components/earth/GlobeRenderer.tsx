@@ -66,7 +66,7 @@ export default function GlobeRenderer({
   themeColor,
   userLat,
   userLng,
-  logoUrl = "/assets/logo.png",
+  logoUrl = "/assets/logo.png?v=20261219",
   logoShape = "circle",
   onReady,
 }: GlobeRendererProps) {

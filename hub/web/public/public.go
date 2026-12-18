@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -18,15 +19,31 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+var hashedAssetFilePattern = regexp.MustCompile(`-[A-Za-z0-9_-]{8,}\.(?:js|mjs|css|woff2?)$`)
+
+func isImmutableAssetPath(reqPath string) bool {
+	cleanPath := reqPath
+	if idx := strings.IndexByte(cleanPath, '?'); idx >= 0 {
+		cleanPath = cleanPath[:idx]
+	}
+	if strings.HasPrefix(cleanPath, "/_next/static/") {
+		return true
+	}
+	if strings.HasPrefix(cleanPath, "/assets/") || strings.Contains(cleanPath, "/dist/assets/") {
+		return hashedAssetFilePattern.MatchString(path.Base(cleanPath))
+	}
+	return false
+}
+
 // serveStaticData 统一向客户端发送带 Cache-Control 与 ETag 的静态资源，支持 HTTP 304 协商缓存。
 func serveStaticData(c *gin.Context, reqPath string, mimeType string, content []byte) {
 	etag := fmt.Sprintf(`"%08x-%x"`, crc32.ChecksumIEEE(content), len(content))
 	c.Header("ETag", etag)
 
 	// 根据文件路径特征下发针对性的 Cache-Control 策略：
-	// 1. Next.js chunks 或 Vite assets 等带 hash 产物：强制永久强缓存 (immutable)
-	// 2. 根目录图标、通用主题资源：设置 1 天强缓存
-	if strings.HasPrefix(reqPath, "/_next/static/") || strings.HasPrefix(reqPath, "/assets/") || strings.Contains(reqPath, "/dist/assets/") {
+	// 1. Next.js chunks 或 Vite assets 等带内容 hash 产物：强制永久强缓存 (immutable)
+	// 2. 根目录图标、未指纹化的品牌图与通用主题资源：设置 1 天强缓存 + ETag 协商
+	if isImmutableAssetPath(reqPath) {
 		c.Header("Cache-Control", "public, max-age=31536000, immutable")
 	} else {
 		c.Header("Cache-Control", "public, max-age=86400")

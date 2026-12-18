@@ -8,7 +8,7 @@ const StaticShell = () => (
   >
     <div className="app-loading-content flex w-full max-w-xs flex-col items-center text-center">
       <img
-        src="/assets/logo.png"
+        src="/assets/logo.png?v=20261219"
         alt=""
         aria-hidden="true"
         className="app-loading-logo mb-5 h-14 w-14 object-contain"

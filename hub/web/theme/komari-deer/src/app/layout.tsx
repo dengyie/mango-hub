@@ -8,6 +8,15 @@ import RemainingValueCalculator from "@/components/RemainingValueCalculator";
 export const metadata: Metadata = {
   title: "Mango Hub",
   description: "Mango Hub server monitoring dashboard.",
+  manifest: "/manifest.json",
+  icons: {
+    icon: [
+      { url: "/favicon.ico?v=20261219", type: "image/x-icon" },
+    ],
+    apple: [
+      { url: "/assets/apple-touch-icon.png?v=20261219", sizes: "180x180", type: "image/png" },
+    ],
+  },
 };
 
 export default function RootLayout({
